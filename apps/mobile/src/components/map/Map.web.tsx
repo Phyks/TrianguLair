@@ -12,6 +12,7 @@ import { OVERLAY_BEFORE, OVERLAY_LAYER_IDS, TOILETS_SOURCE, analyzeStyle, overla
 import { ToiletsLoader } from './toiletsOverpass';
 import { osmClient } from '../../osm/client';
 import { clusterBubbleSize, clusterColors } from './cluster';
+import { LongPressDetector } from './longPress';
 import type { MapCluster, MapPin, MapRegion, MapViewProps } from './types';
 
 /**
@@ -200,14 +201,87 @@ export default function Map({
         zoom,
         // Attribution is drawn by our own always-visible overlay (MapAttribution).
         attributionControl: false,
+        // Double-click / double-tap zoom, and one-finger zoom (tap, then hold and slide: down zooms
+        // in, up zooms out), part of touchZoomRotate. Both are maplibre-gl's defaults: kept on.
+        doubleClickZoom: true,
+        touchZoomRotate: true,
       });
       // Zoom buttons for mouse users on wide windows. Bottom-left: the filter
       // panel is top-left, the place side panel top-right, the attribution bottom-right.
       if (containerRef.current.clientWidth >= 600) {
         map.addControl(new lib.NavigationControl({ showCompass: true }), 'bottom-left');
       }
+      // Long press (maplibre-gl has none): see longPress.ts. Coordinates are relative to the canvas.
+      const canvas = map.getCanvas();
+      // The finger or button is often still down when the add screen opens: its release must not
+      // also tap what is now under it (a row of that screen). Touch: the touchend is cancelled
+      // (no click is made from it); mouse: the next click, anywhere, is swallowed.
+      let firedThisTouch = false;
+      const swallowNextClick = () => {
+        const swallow = (ev: Event) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          window.removeEventListener('click', swallow, true);
+        };
+        window.addEventListener('click', swallow, true);
+        setTimeout(() => window.removeEventListener('click', swallow, true), 1500);
+      };
+      const press = new LongPressDetector(
+        (x, y) => {
+          firedThisTouch = true;
+          swallowNextClick();
+          const at = map!.unproject([x, y]);
+          cb.current.onLongPress?.({ lat: at.lat, lon: at.lng });
+        },
+        { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) },
+      );
+      const local = (cx: number, cy: number): [number, number] => {
+        const r = canvas.getBoundingClientRect();
+        return [cx - r.left, cy - r.top];
+      };
+      canvas.addEventListener(
+        'touchstart',
+        (ev) => {
+          const t = ev.touches[0];
+          if (!t) return;
+          if (ev.touches.length === 1) firedThisTouch = false;
+          press.down('touch', ...local(t.clientX, t.clientY), ev.touches.length);
+        },
+        { passive: true },
+      );
+      canvas.addEventListener(
+        'touchmove',
+        (ev) => {
+          const t = ev.touches[0];
+          if (t) press.move(...local(t.clientX, t.clientY), ev.touches.length);
+        },
+        { passive: true },
+      );
+      canvas.addEventListener(
+        'touchend',
+        (ev) => {
+          press.up('touch');
+          if (firedThisTouch && ev.cancelable) ev.preventDefault();
+        },
+        { passive: false },
+      );
+      canvas.addEventListener('touchcancel', () => press.touchCancel(), { passive: true });
+      // No browser menu on a long press or right click on the map.
+      canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
+      canvas.addEventListener('mousedown', (ev) => {
+        if (ev.button === 0) press.down('mouse', ...local(ev.clientX, ev.clientY));
+      });
+      canvas.addEventListener('mousemove', (ev) => press.move(...local(ev.clientX, ev.clientY)));
+      canvas.addEventListener('mouseup', () => press.up('mouse'));
+      canvas.addEventListener('mouseleave', () => press.cancel());
+      // Right click on desktop (a touch held on Android also fires it: the touch's own timer decides).
+      map.on('contextmenu', (e) => press.contextMenu(e.point.x, e.point.y));
+      // A pan, zoom or rotation is not a long press.
+      map.on('movestart', () => press.cancel());
       map.on('click', (e) => {
-        // A pressable shape (zone, candidate neighbourhood or street) takes the tap.
+        // The release of a long press is not also a tap.
+        if (press.swallowClick()) return;
+        // A pressable shape (a zone) takes the tap.
         const m = map!;
         const layers = PRESSABLE_LAYERS.filter((id) => m.getLayer(id));
         const hit = layers.length
@@ -247,10 +321,6 @@ export default function Map({
         if (e.tile && e.sourceId !== SHAPES_SOURCE && e.sourceId !== TOILETS_SOURCE) fallbackRef.current?.tileLoad();
       });
       if (map.isStyleLoaded()) addShapes();
-      // Right click on desktop, long press on touch screens.
-      map.on('contextmenu', (e) =>
-        cb.current.onLongPress?.({ lat: e.lngLat.lat, lon: e.lngLat.lng }),
-      );
       const m = map;
       m.on('moveend', () => {
         toiletsRef.current?.update(regionOf(m));
