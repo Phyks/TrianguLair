@@ -37,6 +37,23 @@ All notable changes to TrianguLair are listed here. The format follows
   `viewport-fit=cover`, and the app paints the strip itself (its background in the dark theme, a dark band in the
   light theme so the white clock stays readable). Remove and add the Home Screen icon again to get it.
 - Web manifest: `categories` listed as navigation, travel, lifestyle (used by stores that read it; not by iOS).
+- Place card: a sober **read mode** when a place opens: name and kind, my status and rating on one line, my comment
+  and my friends', only the tags this place has (not the whole tag picker), the closure notice, today's opening and
+  the address on one line each, Directions and photos. **Edit** switches to the manage mode with everything (tag
+  picker, status, rating, price, comment and its visibility, sharing, lists, Report closed, trash, OpenStreetMap
+  details); **Done** goes back. A friend's place has the read mode and "Add to my places".
+- Place card › Lists: only manual lists (selections) can be ticked. Filter lists, whose places come from their
+  criteria, are no longer offered as checkboxes; the ones the place is in are named on one line ("Also in automatic
+  lists: …").
+- Deleting a sub-tag: its places get its parent tag (when they did not have it; the parent becomes the main tag, so
+  the pin's icon and colour, where the sub-tag was the main one), and its sub-tags move up to the parent. Friends'
+  tags linked to it are linked to the parent. One change, synced; Undo, or restoring the tag from the trash, puts it
+  all back. The confirmation says what happens ("Its 35 places will get the tag “Bakery”"); for a top-level tag, that
+  its places lose it.
+- Import: a place whose source has a name keeps that name when it is matched to OpenStreetMap. A place with no name of
+  its own (Pin Drop, Google Takeout: its address in place of a name, or a title that is only its address) is matched
+  by its address (street and number) to the place there, and takes that place's OpenStreetMap name, instead of
+  showing its address as its title.
 - Shops and places of the base map are easier to see: a small coloured circle with a tiny white symbol from zoom 15
   (was a tiny dot from 16), names from zoom 16 in a small grey font (was 17), and most names now show on a
   commercial street.
@@ -47,7 +64,9 @@ All notable changes to TrianguLair are listed here. The format follows
   down.
 
 ### Fixed
-
+- Directions on a Mac (Safari) and on iPhone and iPad: Apple Maps opened without the destination filled in. The
+  button now uses Apple's unified Maps URL (`https://maps.apple.com/directions?destination=<lat,lon>`), also in the
+  iOS app (a universal link to Maps, the old `maps://` address as a fallback).
 - With a filter on, a coloured cluster bubble counted every place under it (e.g. "133" when 13 matched): it now
   counts only the matching places, and the greyed ones are grouped in faded bubbles of their own.
 
