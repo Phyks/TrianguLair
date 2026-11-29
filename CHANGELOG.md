@@ -16,6 +16,14 @@ All notable changes to TrianguLair are listed here. The format follows
 
 ### Fixed
 
+- **iPhone Home Screen web app in dark mode: no white band at the bottom, no light band at the top.** On some
+  iOS 26 / 27 releases (WebKit bug 301994) iOS ignores the full-screen status bar request: it draws its own
+  frosted band at the top, tinted from the page, and can end the page's viewport above the bottom of the screen,
+  showing the page's own background there, which was white. The page's background (and colour scheme) is now
+  the theme's from the very first frame, before the app starts: the saved choice, else the system's, and it
+  follows the theme afterwards ("Auto" included). The PWA build checks the status bar and viewport tags and this
+  background in both web zips (root and `/triangulair`), and a browser test emulates an iPhone Home Screen app
+  (standalone, safe areas) in dark mode and checks the top and bottom strips.
 - **With a filter on, the matching places are drawn above the greyed ones.** A grey bubble no longer covers a
   coloured pin: from top to bottom, the selected place, then the matching pins and bubbles, then the greyed ones
   (web and phones).
