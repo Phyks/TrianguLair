@@ -7,6 +7,14 @@ All notable changes to TrianguLair are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **With a filter on, the map shows only the matching places (no more greyed places).** The places outside the
+  filter (or without the information it needs) leave the map, zones with their shape, and the bubbles count only
+  the matching ones; the filter bar still says how many match ("13 of 1130 places"), and the place whose card is
+  open stays. What's new "See on the map" works the same way: only those places. The list still shows the others,
+  faded.
+
 ## [0.9.0-beta.14] - 2026-11-29
 
 iPhone Home Screen web app: no white bands in dark mode; removed devices leave no trace; reads cut by the server are retried.
@@ -27,7 +35,6 @@ iPhone Home Screen web app: no white bands in dark mode; removed devices leave n
 ### Fixed
 
 - **iPhone Home Screen web app in dark mode: no white band at the bottom, no light band at the top.** On some
-
   iOS 26 / 27 releases (WebKit bug 301994) iOS ignores the full-screen status bar request: it draws its own
   frosted band at the top, tinted from the page, and can end the page's viewport above the bottom of the screen,
   showing the page's own background there, which was white. The page's background (and colour scheme) is now
@@ -35,9 +42,7 @@ iPhone Home Screen web app: no white bands in dark mode; removed devices leave n
   follows the theme afterwards ("Auto" included). The PWA build checks the status bar and viewport tags and this
   background in both web zips (root and `/triangulair`), and a browser test emulates an iPhone Home Screen app
   (standalone, safe areas) in dark mode and checks the top and bottom strips.
-
 - **Reading my storage no longer fails when the server cuts a read.** A read (download, HEAD, listing) whose
-
   connection is cut before or during the answer is sent once more at once. WsgiDAV and some NAS write an upload
   in place and cut a download of the same file that races it (my other device publishing at the same moment), as
   do proxies; this showed as "Reading index.json failed: terminated" and made the real-server CI job flaky.
