@@ -79,16 +79,16 @@ those with true per-object CAS (S3 and conditional WebDAV where available), have
 publication or withdrawal protocol**. Read-only includes HTTPS publishing performed out of band. The viewer is
 always anonymous and read-only; it does not open a personal database, create an identity, or write to storage.
 
-| Client generation | Storage mode | Native app | Writable beta web | Public viewer |
+| Client generation | Storage mode | Native app | Writable installable PWA/web | Public viewer |
 |---|---|---|---|---|
-| New | Local-only | Supported; local data only, no remote publication or remote deletion claim. | Supported only as the separately isolated beta writer, with exclusive origin-wide writer ownership and an at-rest confidentiality design; otherwise unsupported. | Supported; anonymous public-file GET only. |
-| New | Managed writable | Supported for encrypted sync in a dedicated namespace, subject to verified inventory and per-object safe cleanup. Raw public-file links and guaranteed withdrawal are disabled unless a separately reviewed cross-object protocol is proven. | Beta encrypted sync only, subject to the same constraints and durable single-writer store; raw public-file links remain disabled. | Anonymous GET only. Verify against a signed index and its public-file hash when the input supplies enough information; otherwise label the legacy plaintext file “Unverified public data” and do not imply authenticity. |
-| New | Emulated-conditional | Encrypted sync only with explicit race limitations; no raw-file link creation/update or guaranteed withdrawal; no unsafe bulk move/delete. | Same restrictions plus beta durability/confidentiality requirements. | Same viewer verification/legacy labeling rules. |
-| New | Read-only | Supported as local-only editing with explicit manual export/publication; never report remote sync or deletion as complete. | Unsupported as a personal writer; viewer remains available. | Supported; anonymous GET only. |
+| New | Local-only | Supported; personal offline data, no remote publication or remote deletion claim. | Production target for personal offline saves; remains unqualified until browser confidentiality and durability gates pass. | Supported route; anonymous public-file GET only. |
+| New | Managed writable | Supported for encrypted sync in a dedicated namespace, subject to verified inventory and per-object safe cleanup. Raw public-file contract remains a separate pending decision. | Production target for personal offline saves, upgrade/migration, and sync; remains unqualified until browser confidentiality and durability gates pass. | Anonymous GET only. Verify against a signed index and its public-file hash when the input supplies enough information; otherwise label the legacy plaintext file “Unverified public data” and do not imply authenticity. |
+| New | Emulated-conditional | Encrypted sync only with explicit race limitations; no unsafe bulk move/delete. Raw-file publication/withdrawal policy remains pending. | Same storage restrictions plus browser confidentiality/durability qualification gates; unqualified until they pass. | Same viewer verification/legacy labeling rules. |
+| New | Read-only | Supported as local-only editing with explicit manual export/publication; never report remote sync or deletion as complete. | Production target for personal offline saves; remote sync unsupported, and PWA remains unqualified until browser gates pass. | Supported; anonymous GET only. |
 | Legacy beta | Local-only | Read existing local data; preserve legacy recovery/export path. | Existing beta data must remain accessible for explicit unlock/export/migration; no silent viewer overwrite. | Supported; viewer creates no personal state. |
-| Legacy beta | Managed writable | **Old binaries remain capable of their existing writes and cannot be gated by this spec.** New clients may read a validated legacy index, but do not automatically write, move, or delete in the mixed legacy namespace; require explicit export/migration to a dedicated namespace after complete ownership proof. | Preserve existing origin and explicit unlock/export/migration path. New beta clients must not silently replace it or adopt the legacy root for bulk operations. | Viewer is separate, never accesses beta personal state; verify signed-index-backed files or label legacy bare GeoJSON unverified. |
-| Legacy beta | Emulated-conditional | Old binaries remain ungated. New clients may read validated content but do not claim fencing, and do not bulk-move/delete; require explicit export/manual migration. | Preserve beta export access; disable unsafe publish/delete in new clients. | Same viewer verification/legacy labeling rules. |
-| Legacy beta | Read-only | Read where the signed certificate and certified address validate; edits remain local and exportable. | Preserve export access; no in-place conversion to viewer. | Supported; anonymous GET only. |
+| Legacy beta | Managed writable | **Old binaries remain capable of their existing writes and cannot be gated by this spec.** New clients may read a validated legacy index, but do not automatically write, move, or delete in the mixed legacy namespace; require explicit export/migration to a dedicated namespace after complete ownership proof. | Preserve existing origin and explicit unlock/export/migration path. New PWA must support a reviewed migration path; never silently replace beta data with viewer-only behavior. | Viewer is separate, never accesses beta personal state; verify signed-index-backed files or label legacy bare GeoJSON unverified. |
+| Legacy beta | Emulated-conditional | Old binaries remain ungated. New clients may read validated content but do not claim fencing, and do not bulk-move/delete; require explicit export/manual migration. | Preserve beta export access and migration path; new PWA remains unqualified until browser gates pass. | Same viewer verification/legacy labeling rules. |
+| Legacy beta | Read-only | Read where the signed certificate and certified address validate; edits remain local and exportable. | Preserve export access and migration path; no in-place conversion to viewer. | Supported; anonymous GET only. |
 
 Legacy means client binaries or storage layouts already in use before the new namespace contract. A new client can
 gate its own operations; it cannot remotely disable writes by an old binary that retains credentials. A recognized
@@ -112,6 +112,9 @@ The inventory result is one of: `complete` (all relevant listings and required h
 (listing/history failure or missing page/version), `ambiguous` (candidate lacks unique owner/scope evidence), or
 `foreign` (verified as another owner's). Only a `complete` inventory may plan destructive work; ambiguous,
 incomplete, foreign, and out-of-scope entries are protected. Unknown bodies are not copied to a destination.
+
+The maintainer has approved ownership-scoped storage moves and deletes as the product contract; independent security
+review and adapter evidence are still required before implementation can be considered qualified.
 
 Deletion must not race an unrelated replacement. Bind every delete to the exact server version/generation observed
 in the completed inventory and require a server-enforced conditional delete for that exact version, or an equally
@@ -140,15 +143,31 @@ report withdrawal as qualified, not permanently fenced. Keep retry state and cre
 unreachable storage, read-only storage, incomplete inventory, protected unknowns, and unrevoked old writers
 separately. Never imply downloaded copies can be recalled.
 
-Public plaintext GeoJSON is a separate surface from authenticated index discovery. Even true per-object CAS does not
-atomically order writes to the fixed-path GeoJSON and signed index, so **all current adapters default to no
-guaranteed raw publication or withdrawal**, including CAS-capable S3/WebDAV. New clients disable automatic
-create/update/remove of raw public files and must not report them as safely published or withdrawn. Manual
-out-of-band publication remains explicitly unauthenticated and carries no withdrawal guarantee. This changes only
-new client behavior; old client binaries that retain credentials can continue writing and cannot be gated by this
-contract.
+Public plaintext GeoJSON and its public links remain a product feature. They are separate from authenticated index
+discovery: even true per-object CAS does not by itself order writes to a fixed-path GeoJSON object and the signed
+index. No particular new protocol is approved here. For each adapter/backend, automatic create/update/removal of
+raw GeoJSON is allowed only if a documented, independently reviewed guarantee covers the cross-object publication
+state, stale/concurrent writers, and withdrawal; single-object CAS alone is insufficient. If a backend cannot meet
+that guarantee, keep public viewing and existing links available, but withhold the unsafe automatic raw-file
+operation and offer an explicit manual action with truthful limitations. Old client binaries retaining credentials
+cannot be gated by new-client policy.
 
-The stable viewer verifies authenticity only when it is given an owner identity, the owner's signed index at its
+The public file may aggregate multiple public lists. Audience changes and link retirement remove or update only the
+target list entry; preserve and verify every other public entry. Do not delete the aggregate while any valid public
+list remains. Before an edit, verify the owner/index reference and current aggregate; commit only with a
+backend-supported precondition that prevents clobbering concurrent updates. If the input is unknown, incomplete, or
+changed concurrently, preserve it and report pending/partial rather than overwrite or infer ownership.
+
+For audience changes, retiring a link, moving storage, and deleting content, keep durable pending/retry state until
+the relevant new origin state is independently read back. On move, verify the copied public state at the destination
+and the signed redirect at the old location before narrowly scoped old-origin cleanup. During deletion, remove only
+this owner's public-list entries and other verified owned objects; retain the aggregate if other entries remain, and
+retain required terminal/index/redirect control records until their approved retirement. On failure or missing
+backend guarantees, state what remains pending and whether the old origin still serves it. “Confirmed at origin”
+describes only verified origin state; readers may already have downloaded/copied plaintext and cannot be made to
+forget it.
+
+The viewer verifies authenticity only when it is given an owner identity, the owner's signed index at its
 certified read address, and the exact public-file path referenced by that index: verify the index for that owner and
 location, fetch the referenced bytes, and compare their hash before rendering. Do not accept a caller-supplied
 unverified path as verified content. Where a legacy bare GeoJSON URL lacks this proof, either refuse it in the
@@ -190,27 +209,30 @@ none is an approved general archive API. In particular, transfer expiry/single-u
 for backup. Request a new versioned design and reviewed crypto-package exports for the archive rather than repurposing
 any of these exports.
 
-#### Initial channel, transport, capacity, and sharing proposals
+#### Initial channel, transport, capacity, and sharing contracts
 
-Proposed no-change defaults while approvals are pending: new clients do not enable raw GeoJSON publication on any
-current adapter; mixed/unknown legacy namespaces are not auto-migrated or bulk-deleted; no unsupported operation is
-reported successful. These fail-closed defaults do not block unrelated approved implementation work. Stable channel
-selection remains pending. The proposal is native apps plus an anonymous viewer-only stable web build. Keep writable web explicitly beta
-and separate in origin/build/update path until a separately approved local confidentiality design, durable
-single-writer store, and verified opt-in migration exist. Never deploy viewer-only stable over a populated beta
-origin without tested unlock/export/migration access. Viewer fetches only a bounded public file, without credentials,
-referrer, service-worker caching, identity, or local personal DB. Production authenticated writes, private content,
-and credentials require HTTPS with valid certificate and no downgrade or cross-origin credential forwarding;
-reject insecure persisted endpoints at use/request/redirect boundaries while retaining them for correction.
-Anonymous public reads are not authenticated-write permission. These are scope proposals, not implementation evidence.
+Actionable no-change defaults: mixed/unknown legacy namespaces are not auto-migrated or bulk-deleted; no unsupported
+operation is reported successful. The maintainer has confirmed the installable, writable PWA is a production product
+target alongside native; the anonymous viewer remains an additional route, not a substitute for the personal app.
+Browser confidentiality design still requires independent review, and writer exclusivity/durability and migration
+gates still require evidence. If these gates fail, the writable PWA remains unqualified; it is not silently redefined
+as viewer-only or excluded from product scope.
 
-Proposed normal-import budgets for T-408 review (decimal byte values): one encoded input ≤64 MB; total expanded
+Qualification must cover personal offline saves, upgrade/migration of populated beta data, and sync on Chromium and
+Safari Home Screen, including the actual service-worker update path. Never deploy a viewer-only build over a
+populated beta origin without tested unlock/export/migration access. The viewer fetches only a bounded public file,
+without credentials, referrer, service-worker caching, identity, or local personal DB. Production authenticated
+writes, private content, and credentials require HTTPS with valid certificate and no downgrade or cross-origin
+credential forwarding; reject insecure persisted endpoints at use/request/redirect boundaries while retaining them
+for correction. Anonymous public reads are not authenticated-write permission.
+
+Approved normal-import budgets for T-408 (decimal byte values): one encoded input ≤64 MB; total expanded
 archive entries ≤128 MB; one expanded entry ≤32 MB; ≤1,000 archive entries; ≤100,000 imported records; nesting
 depth ≤32. Apply cumulatively across selected formats and photos, not once per entry/type. Reject known oversize
 metadata before allocation and enforce actual encoded/expanded bytes while streaming. Missing/untrusted sizes do not
 authorize unbounded reads: use a cancellable bounded reader or reject that source/API as unsupported before parsing.
-Never inflate unselected archive members. Limits and boundary behavior are proposed for maintainer approval and
-must be validated against legitimate fixtures before adoption; they are not claims of device capacity.
+Never inflate unselected archive members. Limits and boundary behavior are approved; implementation must validate
+them against legitimate fixtures. They are not backup limits or claims of device capacity.
 
 Separately, existing sync implementation defaults are index 4 MiB, one pack 8 MiB, own file 96 MiB, one friend read
 32 MiB, total friend/list pass 128 MiB, photo 1.5 MiB, thumbnail 128 KiB, followed-list pack 1 MiB, list read 8 MiB,
@@ -228,13 +250,13 @@ Explicit per-save choice and explicit import visibility metadata take precedence
 saves. Before enabling sharing for an existing account, explain that its existing friends-visible items remain so
 until the user changes them. This preserves the current product decision.
 
-| Contract area | Proposed decision | Approval/evidence still required |
+| Contract area | Current decision | Remaining approval/evidence |
 |---|---|---|
-| Stable channels | Pending; proposal is native + viewer-only web, writable web remains beta | Maintainer channel choice; independent review of beta migration/confidentiality |
-| Raw publication | No guaranteed raw publication/withdrawal on any current adapter; manual legacy paths must be labeled unauthenticated | New cross-object protocol and independent proof/review before enablement |
-| Ownership/deletion | Complete type-specific evidence, preconditioned same-object delete, protected unknowns; explicit transition gate | Independent security review; adapter capability evidence |
-| Backup | Separate versioned archive design gate; does not block unrelated approved work | Maintainer scope/limits decision; independent crypto review |
-| Import/read budgets | Concrete T-408 proposal above; existing sync defaults separately identified | Maintainer approves proposed limits; T-408/T-409 tests and bounded-transport evidence |
+| Production targets | Native and installable writable PWA; viewer remains an additional route | PWA browser confidentiality review, durability/migration and qualification evidence |
+| Raw publication | Public feature retained; automatic raw operations require backend-specific proof; no protocol approved | Maintainer decision on proposed restriction; independent cross-object guarantee review |
+| Ownership/deletion | Maintainer-approved ownership-scoped move/delete contract; unknowns protected and deletes require exact-version precondition | Independent security review and adapter capability evidence |
+| Backup | Separate versioned archive design gate; does not block unrelated approved work | Separate maintainer scope/limits decision; independent crypto review |
+| Import/read budgets | Normal-import budgets approved; existing sync defaults separately identified | T-408/T-409 tests and bounded-transport evidence |
 | HTTPS | HTTPS for authenticated/private operations | Maintainer approval; request/redirect tests |
 | Sharing default | Friends by default; private preference available; no silent rewrite | Maintainer confirms product wording |
 

@@ -10,10 +10,13 @@ All notable changes to TrianguLair are listed here. The format follows
 ### Documentation
 
 - Added the T-400 proposed production contracts for storage ownership/deletion/public publication, backup scope,
-  channel boundaries, transport, capacity, and sharing defaults. Human maintainer and independent security approvals
-  remain pending; this is not a release approval. Current adapters default to no guaranteed raw publication,
-  destructive transitions require complete type-specific evidence and race-safe deletes, and import/read budgets
-  are separated from existing sync defaults and from any device-capacity claim.
+  channel boundaries, transport, capacity, and sharing defaults. The installable writable PWA is a production
+  target (not yet qualified); normal-import budgets and ownership-scoped storage moves/deletes are maintainer
+  approved. Browser confidentiality review, independent security review, and backend-specific public raw-file
+  guarantees remain pending. Public viewing stays available; unsafe automated raw-file operations must preserve
+  other lists and report pending origin cleanup truthfully. Backup limits remain a separate decision; import limits
+  are distinct from existing sync defaults and any device-capacity claim. This is not blanket approval or a release
+  approval.
 
 ## [0.9.0-beta.17] - 2026-11-30
 
