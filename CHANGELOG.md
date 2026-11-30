@@ -7,6 +7,11 @@ All notable changes to TrianguLair are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Storage moves now require a complete T-401 ownership/history preflight before planning owned-file transfer,
+  resuming, or certifying a verified destination; files without ownership evidence are not included in the move.
+
 ### Documentation
 
 - Added the T-400 proposed production contracts for storage ownership/deletion/public publication, backup scope,

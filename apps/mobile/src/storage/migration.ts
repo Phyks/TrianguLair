@@ -21,7 +21,7 @@
  *   a later run resumes. The current storage is untouched until the switch.
  */
 import { packHash } from '@triangulair/crypto';
-import { PreconditionFailed, type ListEntry, type StorageAdapter } from '@triangulair/storage';
+import { PreconditionFailed, type ListEntry, type OwnedInventory, type StorageAdapter } from '@triangulair/storage';
 
 import { isScratchPath } from './connectionTest';
 
@@ -104,6 +104,33 @@ export interface RunOptions {
   concurrency?: number;
   /** Content hash (default: the crypto package's BLAKE2b `packHash`; call `ready()` first). */
   hash?: (bytes: Uint8Array) => string;
+  /** Fresh T-401 proof, never a caller-constructed path/hash allowlist. */
+  ownership?: () => Promise<OwnedInventory>;
+}
+
+export class OwnershipPreflightError extends Error {
+  constructor() {
+    super('storage ownership history is incomplete or ambiguous; move is blocked');
+    this.name = 'OwnershipPreflightError';
+  }
+}
+
+async function ownershipSnapshot(provider?: RunOptions['ownership']): Promise<OwnedInventory> {
+  if (!provider) throw new OwnershipPreflightError();
+  try {
+    const inventory = await provider();
+    if (inventory.status !== 'complete' || !inventory.historyComplete) throw new OwnershipPreflightError();
+    return inventory;
+  } catch (error) {
+    if (error instanceof OwnershipPreflightError) throw error;
+    throw new OwnershipPreflightError();
+  }
+}
+
+function ownedHashes(inventory: OwnedInventory): Map<string, string> {
+  return new Map(inventory.entries.flatMap((entry) =>
+    entry.disposition === 'owned' ? [[entry.path, entry.expectedHash] as const] : [],
+  ));
 }
 
 /** `index.json`, `index.v2.json`…: written last. */
@@ -120,15 +147,17 @@ async function listFiles(a: StorageAdapter): Promise<ListEntry[]> {
 }
 
 /** What a move from `from` (null: local only) to `to` will do. */
-export async function planMigration(from: StorageAdapter | null, to: StorageAdapter): Promise<MigrationPlan> {
+export async function planMigration(from: StorageAdapter | null, to: StorageAdapter, opts: RunOptions = {}): Promise<MigrationPlan> {
   const empty = (kind: PlanKind, hasIndex = false): MigrationPlan => ({ kind, files: [], totalBytes: 0, conflicts: [], extraAtDestination: 0, hasIndex });
   if (!from) return empty('connect');
   if (!from.capabilities.list) return empty('source-read-only', (await from.head('index.json')) !== null);
-  const files = order(await listFiles(from));
+  const initialInventory = await ownershipSnapshot(opts.ownership);
+  const allowed = ownedHashes(initialInventory);
+  const files = order((await listFiles(from)).filter((f) => f.path !== 'owner.json' && allowed.has(f.path)));
   const hasIndex = files.some((f) => f.path === 'index.json');
   const totalBytes = files.reduce((n, f) => n + f.size, 0);
   if (to.capabilities.readOnly) return { kind: 'target-read-only', files, totalBytes, conflicts: [], extraAtDestination: 0, hasIndex };
-  const there = new Map((await listFiles(to)).map((e) => [e.path, e]));
+  const there = new Map((await listFiles(to)).filter((e) => e.path !== 'owner.json').map((e) => [e.path, e]));
   const conflicts = files.filter((f) => there.has(f.path) && there.get(f.path)!.size !== f.size).map((f) => f.path);
   const mine = new Set(files.map((f) => f.path));
   const extraAtDestination = [...there.keys()].filter((p) => !mine.has(p)).length;
@@ -166,7 +195,7 @@ export async function copyAll(plan: MigrationPlan, from: StorageAdapter, to: Sto
   const hashes = new Map<string, string>();
   let copied = 0;
   let skipped = 0;
-  let files = plan.files;
+  let files = plan.files.filter((f) => f.path !== 'owner.json');
   let seen = new Map(plan.files.map((f) => [f.path, f.etag]));
   let round = 0;
   let busyRounds = 0; // rounds that copied something
@@ -187,9 +216,15 @@ export async function copyAll(plan: MigrationPlan, from: StorageAdapter, to: Sto
     opts.onProgress?.({ phase: 'copy', done, total, bytesDone, bytesTotal, round });
 
     const copyOne = async (f: ListEntry) => {
+      const currentOwnership = await ownershipSnapshot(opts.ownership);
+      const expected = ownedHashes(currentOwnership).get(f.path);
+      if (!expected) throw new OwnershipPreflightError();
       const src = await from.get(f.path);
       if (!src) throw new SourceChanged(f.path);
       const h = hash(src.data);
+      // The cryptographically verified inventory hash, not a newly read source
+      // hash, authorizes bytes to leave the source.
+      if (h !== expected) throw new SourceChanged(f.path);
       const index = isIndexPath(f.path);
       const ours = hashes.get(f.path);
       const contentType = index ? { contentType: 'application/json' } : {};
@@ -229,7 +264,9 @@ export async function copyAll(plan: MigrationPlan, from: StorageAdapter, to: Sto
     if (copied + skipped > copiedBefore) busyRounds++;
     // Anything published meanwhile (another of my devices)?
     const now = await listFiles(from);
-    const changed = order(now.filter((e) => seen.get(e.path) !== e.etag));
+    const currentOwnership = await ownershipSnapshot(opts.ownership);
+    const allowNow = ownedHashes(currentOwnership);
+    const changed = order(now.filter((e) => e.path !== 'owner.json' && allowNow.has(e.path) && seen.get(e.path) !== e.etag));
     seen = new Map(now.map((e) => [e.path, e.etag]));
     // Changed ETags are re-read and compared by content: weak or coarse ETags (Apache, Nextcloud) can
     // change without the bytes changing; a really newer file (the index) replaces our own copy.
@@ -239,17 +276,31 @@ export async function copyAll(plan: MigrationPlan, from: StorageAdapter, to: Sto
 }
 
 /** Reads every file back from the destination and compares its hash with the source's. */
-export async function verifyCopy(expected: Map<string, string>, to: StorageAdapter, opts: RunOptions = {}): Promise<VerifyResult> {
+export async function verifyCopy(expected: Map<string, string>, from: StorageAdapter, to: StorageAdapter, opts: RunOptions = {}): Promise<VerifyResult> {
   const hash = opts.hash ?? packHash;
   const missing: string[] = [];
   const mismatched: string[] = [];
+  const inventory = await ownershipSnapshot(opts.ownership);
+  const authorized = ownedHashes(inventory);
   const entries = [...expected.entries()];
+  for (const [path, digest] of entries) {
+    if (path === 'owner.json' || authorized.get(path) !== digest) throw new OwnershipPreflightError();
+  }
   let done = 0;
   opts.onProgress?.({ phase: 'verify', done, total: entries.length, bytesDone: 0, bytesTotal: 0, round: 1 });
   await pool(
     entries,
     opts.concurrency ?? 4,
     async ([path, h]) => {
+      const fresh = await ownershipSnapshot(opts.ownership);
+      if (ownedHashes(fresh).get(path) !== h) throw new OwnershipPreflightError();
+      const source = await from.get(path);
+      if (!source || hash(source.data) !== h) {
+        mismatched.push(path);
+        done++;
+        opts.onProgress?.({ phase: 'verify', done, total: entries.length, bytesDone: 0, bytesTotal: 0, round: 1 });
+        return;
+      }
       const got = await to.get(path);
       if (!got) missing.push(path);
       else if (hash(got.data) !== h) mismatched.push(path);
@@ -270,9 +321,13 @@ export async function verifyCopy(expected: Map<string, string>, to: StorageAdapt
 export async function verifyPublished(plan: MigrationPlan, from: StorageAdapter, to: StorageAdapter, opts: RunOptions = {}): Promise<VerifyResult> {
   const hash = opts.hash ?? packHash;
   const expected = new Map<string, string>();
+  const inventory = await ownershipSnapshot(opts.ownership);
+  const authorized = ownedHashes(inventory);
   for (const f of plan.files) {
+    if (f.path === 'owner.json' || !authorized.has(f.path)) throw new OwnershipPreflightError();
     const src = await from.get(f.path);
-    if (src) expected.set(f.path, hash(src.data));
+    if (!src || hash(src.data) !== authorized.get(f.path)) throw new SourceChanged(f.path);
+    expected.set(f.path, authorized.get(f.path)!);
   }
-  return verifyCopy(expected, to, opts);
+  return verifyCopy(expected, from, to, opts);
 }
