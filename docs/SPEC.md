@@ -72,49 +72,88 @@ implementation. Until then, the conservative behaviors below are proposals, not 
 
 #### Client × storage decision table
 
-“Managed writable” means the adapter provides server-enforced conditional create/update/delete for the relevant
-object. “Emulated-conditional” means the adapter approximates compare-and-swap with read/check/write/read-back;
-this detects some races but is not a lock or a fence. “Read-only” includes HTTPS publishing performed out of band.
-The viewer is always anonymous and read-only; it does not open a personal database, create an identity, or write to
-storage.
+“Managed writable” means the adapter provides server-enforced conditional operations on an individual object.
+“Emulated-conditional” approximates compare-and-swap with read/check/write/read-back. Neither label implies an
+atomic transaction across the distinct fixed-path GeoJSON and signed-index objects. Current adapters, including
+those with true per-object CAS (S3 and conditional WebDAV where available), have **no approved guaranteed raw-file
+publication or withdrawal protocol**. Read-only includes HTTPS publishing performed out of band. The viewer is
+always anonymous and read-only; it does not open a personal database, create an identity, or write to storage.
 
 | Client generation | Storage mode | Native app | Writable beta web | Public viewer |
 |---|---|---|---|---|
 | New | Local-only | Supported; local data only, no remote publication or remote deletion claim. | Supported only as the separately isolated beta writer, with exclusive origin-wide writer ownership and an at-rest confidentiality design; otherwise unsupported. | Supported; anonymous public-file GET only. |
-| New | Managed writable | Supported; dedicated owner namespace, verified ownership inventory, conditional publication and resumable owned-object cleanup. | Beta only, same namespace and semantics; durable single-writer browser store required. | Supported; anonymous public-file GET only, no credentials. |
-| New | Emulated-conditional | Supported only with explicit race warning; no guarantee of serialized publication or irreversible remote withdrawal. Disable direct anonymous raw links and destructive bulk operations unless independently fenced. | Same restrictions plus beta durability/confidentiality requirements. | Supported; anonymous GET only. |
+| New | Managed writable | Supported for encrypted sync in a dedicated namespace, subject to verified inventory and per-object safe cleanup. Raw public-file links and guaranteed withdrawal are disabled unless a separately reviewed cross-object protocol is proven. | Beta encrypted sync only, subject to the same constraints and durable single-writer store; raw public-file links remain disabled. | Anonymous GET only. Verify against a signed index and its public-file hash when the input supplies enough information; otherwise label the legacy plaintext file “Unverified public data” and do not imply authenticity. |
+| New | Emulated-conditional | Encrypted sync only with explicit race limitations; no raw-file link creation/update or guaranteed withdrawal; no unsafe bulk move/delete. | Same restrictions plus beta durability/confidentiality requirements. | Same viewer verification/legacy labeling rules. |
 | New | Read-only | Supported as local-only editing with explicit manual export/publication; never report remote sync or deletion as complete. | Unsupported as a personal writer; viewer remains available. | Supported; anonymous GET only. |
 | Legacy beta | Local-only | Read existing local data; preserve legacy recovery/export path. | Existing beta data must remain accessible for explicit unlock/export/migration; no silent viewer overwrite. | Supported; viewer creates no personal state. |
-| Legacy beta | Managed writable | Read existing certified address and existing folder; do not bulk-delete/move based on path or listing alone. Require verified ownership and explicit migration to a dedicated namespace before new writes. | Keep the legacy beta origin and writable data path available for export/migration; do not silently replace it with a viewer. | Supported; viewer is separate and must not touch beta data. |
-| Legacy beta | Emulated-conditional | Read-only compatibility where safe; no claim of publication fencing or confirmed withdrawal. Offer export/manual action; do not bulk-delete. | Preserve explicit beta export/migration; disable unsafe publish/delete operations. | Supported; anonymous GET only. |
+| Legacy beta | Managed writable | **Old binaries remain capable of their existing writes and cannot be gated by this spec.** New clients may read a validated legacy index, but do not automatically write, move, or delete in the mixed legacy namespace; require explicit export/migration to a dedicated namespace after complete ownership proof. | Preserve existing origin and explicit unlock/export/migration path. New beta clients must not silently replace it or adopt the legacy root for bulk operations. | Viewer is separate, never accesses beta personal state; verify signed-index-backed files or label legacy bare GeoJSON unverified. |
+| Legacy beta | Emulated-conditional | Old binaries remain ungated. New clients may read validated content but do not claim fencing, and do not bulk-move/delete; require explicit export/manual migration. | Preserve beta export access; disable unsafe publish/delete in new clients. | Same viewer verification/legacy labeling rules. |
 | Legacy beta | Read-only | Read where the signed certificate and certified address validate; edits remain local and exportable. | Preserve export access; no in-place conversion to viewer. | Supported; anonymous GET only. |
 
-Legacy means clients/storage layouts already in use before the new namespace contract. A recognized path, successful
-listing, empty prefix, familiar filename, or empty index is not ownership evidence. New writable setups use a fresh
-per-owner namespace and record its identity at initialization. Bulk move/delete requires the expected owner and
-scope, a verified signed index or recorded publication history, and verified auxiliary records for each candidate.
-Unknown, ambiguous, out-of-scope, or incompletely listed objects are protected and reported as unknown; never read
-their bodies into another destination. Listing failure means incomplete inventory, not an empty inventory.
+Legacy means client binaries or storage layouts already in use before the new namespace contract. A new client can
+gate its own operations; it cannot remotely disable writes by an old binary that retains credentials. A recognized
+path, successful listing, empty prefix, familiar filename, or empty index is not ownership evidence. New writable
+setups use a fresh per-owner namespace and persist its owner/scope identity before first write. A namespace
+transition is disabled by default: require explicit user confirmation, complete inventory, verified destination,
+and a tested export/rollback path; any unknown object or incomplete history blocks automated transition.
 
-Deletion is scoped to verified owned objects, not an account, bucket, or folder. “Remote deletion confirmed” means
-every inventoried owned object was removed and absence verified at the origin; it does not mean storage versions,
-provider backups, caches, exported/downloaded copies, or credentials held by other devices were erased. “Content
-withdrawal confirmed” additionally requires the supported signed terminal marker/public withdrawal to be committed
-and independently read back. “Device-only erase” means only that device's local records and keys were verified
-erased. Other devices retaining write credentials can publish again: a terminal marker or empty index is not a
-permanent fence. Completion must therefore remain qualified unless all old writers are known to be quiesced and
-their storage credentials revoked, or the backend provides an approved server-enforced fence. Keep retry state and
-credentials until remote cleanup is verified; report partial/pending, unreachable, read-only, unknown leftovers, and
-unrevoked writers distinctly. Never imply that downloaded copies can be recalled.
+Ownership evidence is type-specific and must bind the expected owner and configured scope:
 
-Public plaintext GeoJSON is a separate surface from authenticated index discovery. Its hash in a signed index
-protects only clients that fetch and verify it; direct anonymous URLs and uMap do not. Enable create/update/remove
-of direct raw links only where publication and withdrawal are ordered by a server-enforced conditional operation
-that fences stale writers. Emulated conditional writes do not meet that guarantee: withhold raw-link creation and
-updates there, and offer an explicit manual export/publication action with no safety claim. Withdrawal states are
-“pending”, “confirmed at origin”, and “copies may remain”; deleting a changed file before committing the index is
-not a withdrawal protocol. A legacy fixed-path link may need manual origin-side removal and credential revocation;
-do not claim it is withdrawn based solely on a local result.
+| Object kind | Minimum evidence before classifying owned |
+|---|---|
+| Current/historical signed index | Crypto verification for expected owner; certified location equals the configured read address; exact index version/path is in verified current or recorded publication history. |
+| Encrypted pack/media | Exact path and content hash occur in a verified signed index for expected owner; fetched bytes match that hash and the kind-specific path/schema. |
+| Public GeoJSON | Exact path and hash are referenced by the verified owner's signed index; an unreferenced fixed-path file is unknown, even if its name looks familiar. |
+| Redirect at an old location | Valid owner-signed index certifies the old location and points to the current certified location; old endpoint is in recorded move history. |
+| Vault/auxiliary record | Exact protocol-defined path appears in verified index/history or authenticated owner-bound record; decrypt/authenticate and validate owner before treating as owned. |
+| Device key/transfer/scratch/media cache or unrecognized auxiliary | Exact device/path ownership proof and authenticated owner binding are required; otherwise classify unknown. Never infer ownership from filename, directory, or plausible contents alone. |
+
+The inventory result is one of: `complete` (all relevant listings and required history verified), `incomplete`
+(listing/history failure or missing page/version), `ambiguous` (candidate lacks unique owner/scope evidence), or
+`foreign` (verified as another owner's). Only a `complete` inventory may plan destructive work; ambiguous,
+incomplete, foreign, and out-of-scope entries are protected. Unknown bodies are not copied to a destination.
+
+Deletion must not race an unrelated replacement. Bind every delete to the exact version/ETag/revision observed in
+the completed inventory and use an adapter-enforced conditional delete on that same object. A check-then-delete
+without atomic precondition is insufficient. For immutable content-addressed objects, re-read and verify the exact
+expected hash immediately before deletion; if bytes differ, protect the object. If the adapter cannot enforce a
+same-object precondition or the immutable hash proof, automated deletion of that object is unsupported and requires
+an explicit manual action. Re-list/reconcile after each stage; new/unrecognized objects make the result partial, not
+owned by default.
+
+Deletion has distinct states: `preflight-blocked` (inventory not complete or capability unavailable), `pending`
+(intent durably recorded; writers quiesced), `content-removed` (all inventoried user content objects removed and
+verified absent, but control-plane references may remain), `withdrawal-pending` (terminal marker/index update not
+yet confirmed), `withdrawal-confirmed-at-origin` (terminal state committed and independently read back), and
+`device-only-erased` (only this device's local records/keys verified erased). Failure/restart remains `pending` or
+`partial` with exact stage and protected unknowns; it is never reported as complete.
+
+The minimal terminal marker and index/redirect references required to tell returning readers that content was
+deleted are retained until their explicitly approved expiry/retirement condition. They are control-plane objects,
+not user-content objects, and are not counted as “content removed.” Do not remove the last marker/index needed for
+withdrawal in the same operation that claims readers were notified. “Origin-confirmed” says nothing about provider
+versions/backups, caches, exported/downloaded copies, or retained credentials. Old binaries retaining credentials
+can republish; the app cannot gate them. Without a proved server-enforced fence/revocation and migration plan,
+report withdrawal as qualified, not permanently fenced. Keep retry state and credentials needed for cleanup; report
+unreachable storage, read-only storage, incomplete inventory, protected unknowns, and unrevoked old writers
+separately. Never imply downloaded copies can be recalled.
+
+Public plaintext GeoJSON is a separate surface from authenticated index discovery. Even true per-object CAS does not
+atomically order writes to the fixed-path GeoJSON and signed index, so **all current adapters default to no
+guaranteed raw publication or withdrawal**, including CAS-capable S3/WebDAV. New clients disable automatic
+create/update/remove of raw public files and must not report them as safely published or withdrawn. Manual
+out-of-band publication remains explicitly unauthenticated and carries no withdrawal guarantee. This changes only
+new client behavior; old client binaries that retain credentials can continue writing and cannot be gated by this
+contract.
+
+The stable viewer verifies authenticity only when it is given an owner identity, the owner's signed index at its
+certified read address, and the exact public-file path referenced by that index: verify the index for that owner and
+location, fetch the referenced bytes, and compare their hash before rendering. Do not accept a caller-supplied
+unverified path as verified content. Where a legacy bare GeoJSON URL lacks this proof, either refuse it in the
+verified viewer flow or show it only with a persistent “Unverified public data — contents are not authenticated”
+label; never imply the file was signed merely because it parses. Direct anonymous links/uMap cannot enforce this
+verification. A future cross-object publication/removal protocol requires separate design, proof against concurrent
+old writers on every supported host, and independent approval before enabling raw links.
 
 #### Backup contract proposal (new, separately reviewed format required)
 
@@ -133,10 +172,8 @@ browser/device secrets. Missing photo bytes are reported per item and never repr
 The archive must use a user-held recovery secret distinct from storage credentials, with a reviewed KDF and
 authenticated-encryption construction, unique random salt/nonce, domain-separated authenticated metadata binding
 the owner, version, and manifest. Password/phrase handling, KDF bounds, nonce rules, canonical encoding, and
-interoperability vectors require the separate design/review; no algorithm or key format is approved here.
-Set pre-allocation limits in the format: 1 GiB total encrypted archive, 512 MiB expanded payload, 100,000 records,
-10,000 media entries, and 16 MiB per media entry. Reject unknown critical versions, duplicate/path-traversal names,
-length mismatches, and excess limits before extraction. Limits are proposed and require maintainer approval.
+interoperability vectors require the separate design/review; no algorithm or key format is approved here. Backup
+limits remain a separate design decision and do not block unrelated approved work.
 
 Restore works offline and never publishes automatically. Authenticate and validate owner, version, manifest,
 counts, all bounded entries, and media before staging. Stage a separate database/fileset, verify integrity and
@@ -153,7 +190,10 @@ any of these exports.
 
 #### Initial channel, transport, capacity, and sharing proposals
 
-Initial stable scope: native apps plus an anonymous viewer-only stable web build. Keep writable web explicitly beta
+Proposed no-change defaults while approvals are pending: new clients do not enable raw GeoJSON publication on any
+current adapter; mixed/unknown legacy namespaces are not auto-migrated or bulk-deleted; no unsupported operation is
+reported successful. These fail-closed defaults do not block unrelated approved implementation work. Stable channel
+selection remains pending. The proposal is native apps plus an anonymous viewer-only stable web build. Keep writable web explicitly beta
 and separate in origin/build/update path until a separately approved local confidentiality design, durable
 single-writer store, and verified opt-in migration exist. Never deploy viewer-only stable over a populated beta
 origin without tested unlock/export/migration access. Viewer fetches only a bounded public file, without credentials,
@@ -162,14 +202,24 @@ and credentials require HTTPS with valid certificate and no downgrade or cross-o
 reject insecure persisted endpoints at use/request/redirect boundaries while retaining them for correction.
 Anonymous public reads are not authenticated-write permission. These are scope proposals, not implementation evidence.
 
-Proposed supported capacity envelope for initial qualification: 10,000 own places, 200 followed people, 50,000 cached
-friend places, 500 lists, 1,000 zones, and 2 GiB of own encrypted storage. Enforce existing sync read budgets (index
-4 MiB, pack 8 MiB, own file 96 MiB, friend 32 MiB, pass 128 MiB; photo 1.5 MiB, thumbnail 128 KiB; followed-list
-pack 1 MiB/read 8 MiB/preview 4 MiB). These are protocol/application ceilings, not a measured device guarantee.
-Input/backup limits must be named and bounded before allocation; use T-408/T-409 implementation and evidence before
-claiming supported capacities. Over-limit and unsupported-streaming behavior is a clear no-op/error, not unbounded
-fallback. Fallback wording: “This storage cannot safely perform this operation. Nothing was confirmed changed.
-Export or use a supported storage, then retry.” Never suggest waiting or retrying alone makes unsafe publication safe.
+Proposed normal-import budgets for T-408 review (decimal byte values): one encoded input ≤64 MB; total expanded
+archive entries ≤128 MB; one expanded entry ≤32 MB; ≤1,000 archive entries; ≤100,000 imported records; nesting
+depth ≤32. Apply cumulatively across selected formats and photos, not once per entry/type. Reject known oversize
+metadata before allocation and enforce actual encoded/expanded bytes while streaming. Missing/untrusted sizes do not
+authorize unbounded reads: use a cancellable bounded reader or reject that source/API as unsupported before parsing.
+Never inflate unselected archive members. Limits and boundary behavior are proposed for maintainer approval and
+must be validated against legitimate fixtures before adoption; they are not claims of device capacity.
+
+Separately, existing sync implementation defaults are index 4 MiB, one pack 8 MiB, own file 96 MiB, one friend read
+32 MiB, total friend/list pass 128 MiB, photo 1.5 MiB, thumbnail 128 KiB, followed-list pack 1 MiB, list read 8 MiB,
+and preview 4 MiB. These are current application budgets, not encrypted-format ceilings, import limits, or hardware
+qualification. T-409 must enforce received/decoded-byte bounds during reads, abort/cancel at budget, and account
+retries/concurrency in a total in-flight budget; missing or false Content-Length is not sufficient evidence. Where
+the runtime cannot provide bounded transport, return an explicit unsupported/too-large result before uncontrolled
+allocation. No general storage-capacity promise is made here; any user-facing envelope requires separate measured
+device qualification. Over-limit wording: “This file exceeds the supported safety limit. Nothing was imported.”
+Unsupported storage operation wording: “This storage cannot safely perform this operation. Nothing was confirmed
+changed. Export or use a supported storage, then retry.”
 
 Retain friends-by-default for new saves, including absent legacy preference; allow a private-by-default preference.
 Explicit per-save choice and explicit import visibility metadata take precedence. Do not silently rewrite existing
@@ -178,10 +228,12 @@ until the user changes them. This preserves the current product decision.
 
 | Contract area | Proposed decision | Approval/evidence still required |
 |---|---|---|
-| Stable channels | Native + viewer-only web; writable web stays beta | Maintainer channel choice; independent review of beta migration/confidentiality |
-| Ownership/deletion/publication | Dedicated namespace for new writers; conservative verified inventory; no safety claim for emulated CAS; terminal cleanup qualified around other writers | Independent security review; adapter capability evidence |
-| Backup | New versioned archive format/design; existing crypto APIs are not generic backup primitives | Maintainer approves limits/scope; independent crypto review and versioned format approval |
-| HTTPS and capacities | HTTPS for authenticated/private operations; stated caps are proposed ceilings | Maintainer approves capacity envelope; T-409/device validation |
+| Stable channels | Pending; proposal is native + viewer-only web, writable web remains beta | Maintainer channel choice; independent review of beta migration/confidentiality |
+| Raw publication | No guaranteed raw publication/withdrawal on any current adapter; manual legacy paths must be labeled unauthenticated | New cross-object protocol and independent proof/review before enablement |
+| Ownership/deletion | Complete type-specific evidence, preconditioned same-object delete, protected unknowns; explicit transition gate | Independent security review; adapter capability evidence |
+| Backup | Separate versioned archive design gate; does not block unrelated approved work | Maintainer scope/limits decision; independent crypto review |
+| Import/read budgets | Concrete T-408 proposal above; existing sync defaults separately identified | Maintainer approves proposed limits; T-408/T-409 tests and bounded-transport evidence |
+| HTTPS | HTTPS for authenticated/private operations | Maintainer approval; request/redirect tests |
 | Sharing default | Friends by default; private preference available; no silent rewrite | Maintainer confirms product wording |
 
 ### Invitation link and return link
