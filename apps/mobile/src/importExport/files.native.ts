@@ -18,21 +18,14 @@ export async function pickImportFile(signal?: AbortSignal): Promise<ImportFile |
   if (signal?.aborted) throw abortError();
   if (r.canceled || !r.assets?.[0]) return null;
   const asset = r.assets[0];
-  if (typeof asset.size !== 'number' || !Number.isFinite(asset.size)) {
+  if (typeof asset.size !== 'number' || !Number.isSafeInteger(asset.size) || asset.size < 0) {
     throw new ImportUnsupportedError('This file picker cannot safely verify the file size. Nothing was imported.');
   }
   if (asset.size > IMPORT_LIMITS.inputBytes) throw new ImportLimitError('inputBytes', IMPORT_LIMITS.inputBytes);
   const source = new File(asset.uri);
-  if (typeof source.size !== 'number' || source.size !== asset.size) {
-    throw new ImportUnsupportedError('This file picker cannot safely verify the file size. Nothing was imported.');
-  }
   const size = source.size;
-  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size !== asset.size) {
-    throw new Error('This file picker cannot safely verify the file size. Nothing was imported.');
-  }
-  if (size > IMPORT_LIMITS.inputBytes) throw new ImportLimitError('inputBytes', IMPORT_LIMITS.inputBytes);
-  if (typeof source.stream !== 'function') {
-    throw new ImportUnsupportedError('This native runtime cannot safely stream the selected file. Nothing was imported.');
+  if (size !== asset.size) {
+    throw new ImportUnsupportedError('This file picker cannot safely verify the file size. Nothing was imported.');
   }
   if (typeof source.stream !== 'function') {
     throw new ImportUnsupportedError('This native runtime cannot safely stream the selected file. Nothing was imported.');
