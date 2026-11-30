@@ -7,6 +7,10 @@ All notable changes to TrianguLair are listed here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Added a fail-closed production dependency audit gate with a lockfile component inventory. Mobile router advisories remain unapproved and block release pending compatible SDK-aligned remediation.
+
 ## [0.9.0-beta.17] - 2026-11-30
 
 ### Fixed
