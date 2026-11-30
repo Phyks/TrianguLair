@@ -26,15 +26,23 @@ describe('owned inventory', () => {
     expect(result.entries.map((e) => e.disposition)).toEqual(['owned', 'protected', 'protected', 'owned', 'protected']);
   });
 
-  it('protects every object when publication history is incomplete', () => {
-    const result = inventoryOwnedFiles([file('owners/one/packs/known.bin')], proof({ completeHistory: false }), new Map());
+  it('separates current signed classification from incomplete historical coverage', () => {
+    const result = inventoryOwnedFiles(
+      [file('owners/one/packs/known.bin')],
+      proof({ completeHistory: false }),
+      new Map([['owners/one/packs/known.bin', hash]]),
+    );
     expect(result.status).toBe('incomplete');
-    expect(result.entries[0]?.disposition).toBe('protected');
+    expect(result.currentStatus).toBe('complete');
+    expect(result.historyComplete).toBe(false);
+    expect(result.entries[0]?.disposition).toBe('owned');
   });
 
   it('never treats an empty listing as ownership evidence', () => {
     expect(inventoryOwnedFiles([], proof(), new Map()).status).toBe('incomplete');
-    expect(inventoryOwnedFiles(null, proof(), new Map()).status).toBe('incomplete');
+    const failed = inventoryOwnedFiles(null, proof(), new Map());
+    expect(failed.status).toBe('incomplete');
+    expect(failed.historyComplete).toBe(false);
   });
 
   it('marks a known foreign identity distinctly', () => {

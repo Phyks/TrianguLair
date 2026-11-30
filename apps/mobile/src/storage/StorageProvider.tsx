@@ -12,7 +12,7 @@ import { sameWriteTarget, type StorageConfig } from './config';
 import { readAdapter, writeAdapter } from './adapters';
 import { storageMoveHooks, type OpenInvitationSummary, type StorageAccess } from './interfaces';
 import { REDIRECT_KEEP_MS } from './migration';
-import { initializeOwnerNamespace, ownerReservation, ownerScopedConfig, storageScopes, verifyOwnerReservation, type OwnerReservationReceipt } from './namespace';
+import { initializeOwnerNamespace, needsOwnerNamespace, ownerReservation, ownerScopedConfig, storageScopes, verifyOwnerReservation, type OwnerReservationReceipt } from './namespace';
 import { LOCAL_ONLY, afterMove, parseStorageState, recoverPendingMove, serializeStorageState, type StorageState } from './state';
 
 export interface SwitchResult {
@@ -101,7 +101,7 @@ export function StorageProvider({ children }: { children: ReactNode }) {
         // Read-only links remain ordinary read-only links. First writable setup
         // persists its owner-bound intent before network activity; retries reuse
         // the exact address and permanent reservation after interruption.
-        if (!before.current && to.kind !== 'https') {
+        if (needsOwnerNamespace(before.current, to)) {
           const owner = identityRef.current.state.kind === 'ready' ? identityRef.current.state.record.owner : '';
           if (before.pendingSetup) {
             const retry = ownerScopedConfig(to, owner);
@@ -112,6 +112,7 @@ export function StorageProvider({ children }: { children: ReactNode }) {
               await save({ ...before, pendingSetup: null });
             } else {
               to = retry;
+              await save({ ...stateRef.current, pendingSetup: { ...before.pendingSetup, to } });
             }
           }
           if (!stateRef.current.pendingSetup) {
@@ -143,7 +144,11 @@ export function StorageProvider({ children }: { children: ReactNode }) {
         if (hooks) {
           cancelled = await hooks.openInvitations(rotation.previous).catch(() => []);
           try {
-            await hooks.publishAfterMove({ cert: rotation.cert, to: writeAdapter(to), redirects: next.previous.map((p) => writeAdapter(p.config)) });
+            await hooks.publishAfterMove({
+              cert: rotation.cert,
+              to: writeAdapter(to),
+              redirects: next.previous.filter((p) => p.config.kind !== 'https').map((p) => writeAdapter(p.config)),
+            });
             await save({ ...stateRef.current, republishPending: false });
             published = true;
           } catch (e) {
@@ -164,7 +169,9 @@ export function StorageProvider({ children }: { children: ReactNode }) {
       writeAdapter: () => (stateRef.current.current ? writeAdapter(stateRef.current.current) : null),
       readAdapter: () => (stateRef.current.current ? readAdapter(stateRef.current.current) : null),
       readAddress: () => stateRef.current.current?.readUrl ?? null,
-      redirects: () => stateRef.current.previous.map((p) => ({ config: p.config, adapter: writeAdapter(p.config), keepUntil: p.keepUntil })),
+      redirects: () => stateRef.current.previous
+        .filter((p) => p.config.kind !== 'https')
+        .map((p) => ({ config: p.config, adapter: writeAdapter(p.config), keepUntil: p.keepUntil })),
       republishPending: () => stateRef.current.republishPending,
       markRepublished: () => save({ ...stateRef.current, republishPending: false }),
     };
@@ -174,7 +181,7 @@ export function StorageProvider({ children }: { children: ReactNode }) {
       switchTo,
       async updateCurrent(config) {
         const cur = stateRef.current.current;
-        if (!cur || cur.readUrl !== config.readUrl) throw new Error('storage: the read address changed, use switchTo');
+        if (!cur || !sameWriteTarget(cur, config)) throw new Error('storage: the storage address changed, use switchTo');
         await save({ ...stateRef.current, current: config, lastTestAt: Date.now() });
       },
       async markTested(at) {

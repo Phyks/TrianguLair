@@ -21,7 +21,7 @@ describe('own storage inventory', () => {
     });
     expect(inventory.status).toBe('ambiguous');
     expect(inventory.entries).toContainEqual(expect.objectContaining({ path: pack.file, observedHash: pack.hash, safeDelete: false }));
-    expect(inventory.entries).toContainEqual({ path: 'notes.txt', disposition: 'protected', reason: 'unknown' });
+    expect(inventory.entries).toContainEqual({ path: 'notes.txt', disposition: 'protected', reason: 'history-incomplete' });
     expect(get.mock.calls.map(([path]) => path)).not.toContain('notes.txt');
     await user.storage.put(pack.file, new Uint8Array([2]));
     const changed = await engine.own!.ownershipInventory({
@@ -58,9 +58,11 @@ describe('own storage inventory', () => {
     await own.publish({ force: true });
     await own.publish({ force: true });
     const withoutLocalReceipt = await own.ownershipInventory();
-    expect(withoutLocalReceipt.status).toBe('incomplete');
+    expect(withoutLocalReceipt.historyComplete).toBe(false);
+    expect(withoutLocalReceipt.entries).toContainEqual({ path: 'owner.json', disposition: 'protected', reason: 'history-incomplete' });
     const inventory = await own.ownershipInventory(receipt);
-    expect(inventory.status).toBe('complete');
+    expect(inventory.historyComplete).toBe(false);
+    expect(inventory.status).not.toBe('complete');
     expect(inventory.entries).toContainEqual(expect.objectContaining({
       path: 'owner.json', disposition: 'owned', evidence: 'authenticated-record', expectedHash: receipt.markerHash,
     }));

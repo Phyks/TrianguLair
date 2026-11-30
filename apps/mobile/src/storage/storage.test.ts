@@ -474,9 +474,27 @@ describe('storage state', () => {
       ...LOCAL_ONLY,
       pendingSetup: { to: B, owner: 'ed25519:abc', nonce: '00000000-0000-4000-8000-000000000001' },
       pendingMove: { to: B, startedAt: 5 },
-      ownerReceipt: { owner: 'ed25519:abc', location: B.readUrl, writeScope: 'webdav:https://dav.example/', readScope: B.readUrl, markerHash: `b2b256:${'A'.repeat(43)}` },
+      ownerReceipt: { owner: 'ed25519:abc', location: B.readUrl, writeScope: 'webdav:https://w.example/dav/', readScope: B.readUrl, markerHash: `b2b256:${'A'.repeat(43)}` },
     };
     const recovered = recoverPendingMove(setup, B.readUrl, 9, 10);
     expect(recovered).toMatchObject({ current: B, pendingMove: null, pendingSetup: null, ownerReceipt: setup.ownerReceipt });
+  });
+
+  it('keeps a verified receipt across credential refresh, but not a changed write endpoint', () => {
+    const config: StorageConfig = { ...DAV, readUrl: 'https://dav.example/owners/abc/' };
+    const receipt = {
+      owner: 'ed25519:abc', location: config.readUrl, writeScope: 'webdav:https://w.example/dav/',
+      readScope: config.readUrl, markerHash: `b2b256:${'A'.repeat(43)}`,
+    };
+    const setup = { ...LOCAL_ONLY, pendingSetup: { to: config, owner: receipt.owner, nonce: '00000000-0000-4000-8000-000000000001' }, ownerReceipt: receipt };
+    const refreshed: StorageConfig = { ...config, username: 'rotated', password: 'rotated-password' };
+    expect(afterMove(setup, refreshed, 10, 100).ownerReceipt).toEqual(receipt);
+    expect(afterMove(setup, { ...refreshed, url: 'https://other.example/' }, 10, 100).ownerReceipt).toBeNull();
+  });
+
+  it('preserves a previous HTTPS read config without treating it as a writable redirect', () => {
+    const readOnly: StorageConfig = { kind: 'https', readUrl: 'https://legacy.example/' };
+    const s = afterMove({ ...LOCAL_ONLY, current: readOnly }, B, 10, 100);
+    expect(s.previous.map((p) => p.config)).toEqual([readOnly]);
   });
 });

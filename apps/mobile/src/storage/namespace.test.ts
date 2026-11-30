@@ -4,7 +4,7 @@ import { MemoryAdapter, type FetchLike } from '@triangulair/storage';
 
 import { readAdapter, writeAdapter } from './adapters';
 import type { StorageConfig } from './config';
-import { initializeOwnerNamespace, ownerReservation, ownerScopedConfig, storageScopes, verifyOwnerReservation } from './namespace';
+import { initializeOwnerNamespace, needsOwnerNamespace, ownerReservation, ownerScopedConfig, storageScopes, verifyOwnerReservation } from './namespace';
 
 const owner = 'ed25519:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE';
 const nonceA = '00000000-0000-4000-8000-000000000001';
@@ -57,6 +57,13 @@ describe('first writable storage namespace', () => {
     const readOnly = { kind: 'https' as const, readUrl: 'https://read.example/' };
     expect(ownerScopedConfig(readOnly, owner)).toBe(readOnly);
     await expect(initializeOwnerNamespace(readOnly, ownerReservation(owner, nonceA))).rejects.toThrow(/read-only/);
+  });
+
+  it('requires namespace setup when transitioning from HTTPS read-only to writable', () => {
+    expect(needsOwnerNamespace(null, dav)).toBe(true);
+    expect(needsOwnerNamespace({ kind: 'https', readUrl: 'https://legacy.example/' }, dav)).toBe(true);
+    expect(needsOwnerNamespace(dav, dav)).toBe(false);
+    expect(needsOwnerNamespace(null, { kind: 'https', readUrl: 'https://read.example/' })).toBe(false);
   });
 
   it('creates a permanent idempotent owner reservation visible on both read paths', async () => {

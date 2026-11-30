@@ -22,7 +22,12 @@ export type InventoryEntry =
   | { path: string; disposition: 'protected'; reason: 'unknown' | 'foreign' | 'out-of-scope' | 'history-incomplete' | 'missing' | 'content-mismatch' | 'invalid-path' };
 
 export interface OwnedInventory {
+  /** Overall result: current evidence plus historical coverage. */
   status: 'complete' | 'incomplete' | 'ambiguous' | 'foreign';
+  /** Classification of the currently listed objects, independent of old publications. */
+  currentStatus: 'complete' | 'incomplete' | 'ambiguous' | 'foreign';
+  /** True only when a verified journal covers every publication since namespace creation. */
+  historyComplete: boolean;
   owner: string;
   /** Normalized adapter-relative scope; empty means adapter root. */
   adapterScope: string;
@@ -54,12 +59,19 @@ export function inventoryOwnedFiles(
   listingError?: unknown,
 ): OwnedInventory {
   const scope = normalizeScope(proof.adapterScope);
-  const result = (status: OwnedInventory['status'], entries: InventoryEntry[], reason?: string): OwnedInventory => ({
-    status, owner: proof.owner, adapterScope: scope, entries, deletionCapability: 'unsupported', ...(reason ? { reason } : {}),
+  const result = (
+    status: OwnedInventory['status'],
+    currentStatus: OwnedInventory['currentStatus'],
+    entries: InventoryEntry[],
+    reason?: string,
+    historyComplete = proof.completeHistory,
+  ): OwnedInventory => ({
+    status, currentStatus, historyComplete, owner: proof.owner, adapterScope: scope,
+    entries, deletionCapability: 'unsupported', ...(reason ? { reason } : {}),
   });
-  if (!proof.owner || listing === null || listingError !== undefined) return result('incomplete', [], 'listing-failed-or-owner-missing');
-  if (!proof.completeHistory) return result('incomplete',
-    listing.map(({ path }) => ({ path, disposition: 'protected', reason: 'history-incomplete' })), 'publication-history-incomplete');
+  if (!proof.owner || listing === null || listingError !== undefined) {
+    return result('incomplete', 'incomplete', [], 'listing-failed-or-owner-missing', false);
+  }
   const byPath = new Map(listing.map((entry) => [entry.path, entry]));
   const entries: InventoryEntry[] = [];
   let ambiguous = false;
@@ -84,7 +96,7 @@ export function inventoryOwnedFiles(
       const evidence = signed !== undefined ? 'signed-reference' : 'authenticated-record';
       if (expected === undefined) {
         ambiguous = true;
-        entries.push({ path, disposition: 'protected', reason: 'unknown' });
+        entries.push({ path, disposition: 'protected', reason: proof.completeHistory ? 'unknown' : 'history-incomplete' });
         continue;
       }
       const actual = observedHashes.get(path);
@@ -96,7 +108,9 @@ export function inventoryOwnedFiles(
     }
   }
   const failed = entries.some((e) => e.disposition === 'protected');
-  return result(foreign ? 'foreign' : failed ? (ambiguous ? 'ambiguous' : 'incomplete') : 'complete', entries);
+  const currentStatus = foreign ? 'foreign' : failed ? (ambiguous ? 'ambiguous' : 'incomplete') : 'complete';
+  const status = foreign ? 'foreign' : ambiguous ? 'ambiguous' : failed || !proof.completeHistory ? 'incomplete' : 'complete';
+  return result(status, currentStatus, entries, !proof.completeHistory ? 'publication-history-incomplete' : undefined);
 }
 
 function normalizeScope(scope: string): string {

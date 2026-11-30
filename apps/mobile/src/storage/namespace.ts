@@ -33,6 +33,11 @@ export function ownerScopedConfig(config: StorageConfig, owner: string): Storage
   return { ...config, url: `${config.url}${scope}`, readUrl: `${config.readUrl}${scope}` };
 }
 
+/** A read-only current address does not count as a writable owned namespace. */
+export function needsOwnerNamespace(current: StorageConfig | null, next: StorageConfig): boolean {
+  return next.kind !== 'https' && (!current || current.kind === 'https');
+}
+
 /** Durable, idempotent owner reservation. The intent is stored locally first. */
 export function ownerReservation(owner: string, nonce: string): Uint8Array {
   try {

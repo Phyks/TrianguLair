@@ -2,7 +2,8 @@
  * What the app keeps about storages, as one secret-store entry (`storage`, spec "Loss and
  * theft": storage credentials in the system's secure vault). Pure parse/serialize, tested.
  */
-import { parseConfig, type StorageConfig } from './config';
+import { parseConfig, sameWriteTarget, type StorageConfig } from './config';
+import { storageScopes } from './namespace';
 
 export const STORAGE_STATE_VERSION = 1;
 
@@ -108,7 +109,14 @@ export function serializeStorageState(s: StorageState): string {
 
 /** State after a move to `to` is certified: the old storage becomes a redirect. */
 export function afterMove(s: StorageState, to: StorageConfig, now: number, keepMs: number): StorageState {
-  const completedFirstSetup = !!s.pendingSetup && JSON.stringify(s.pendingSetup.to) === JSON.stringify(to);
+  const receipt = s.ownerReceipt;
+  const scopes = storageScopes(to);
+  const completedFirstSetup = !!s.pendingSetup && !!receipt &&
+    s.pendingSetup.owner === receipt.owner &&
+    sameWriteTarget(s.pendingSetup.to, to) &&
+    receipt.location === to.readUrl &&
+    receipt.writeScope === scopes.writeScope &&
+    receipt.readScope === scopes.readScope;
   const previous = s.current ? [{ config: s.current, movedAt: now, keepUntil: now + keepMs }, ...s.previous] : s.previous;
   return {
     ...s,
@@ -119,7 +127,7 @@ export function afterMove(s: StorageState, to: StorageConfig, now: number, keepM
     previous: previous.filter((p) => p.config.readUrl !== to.readUrl),
     pendingMove: null,
     pendingSetup: null,
-    ownerReceipt: completedFirstSetup ? s.ownerReceipt : null,
+    ownerReceipt: completedFirstSetup ? receipt : null,
     republishPending: true,
   };
 }

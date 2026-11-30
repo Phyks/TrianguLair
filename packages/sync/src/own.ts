@@ -380,7 +380,8 @@ export class OwnSync {
   /** Read-only preflight. Never pull/merge a document or publish while deciding ownership. */
   async ownershipInventory(reservation?: OwnershipReservationReceipt): Promise<OwnedInventory> {
     const blocked = (reason: string): OwnedInventory => ({
-      status: 'incomplete', owner: this.owner, adapterScope: '', entries: [], deletionCapability: 'unsupported', reason,
+      status: 'incomplete', currentStatus: 'incomplete', historyComplete: false,
+      owner: this.owner, adapterScope: '', entries: [], deletionCapability: 'unsupported', reason,
     });
     const location = this.sharing.cert.location;
     const anchor = this.anchor();
@@ -395,7 +396,6 @@ export class OwnSync {
     if (index.public) references.set(index.public.file, index.public.hash);
     const authenticatedRecords = new Map([[INDEX_PATH, packHash(raw.data)]]);
     const observed = new Map(authenticatedRecords);
-    let reservedNamespace = false;
     if (reservation) {
       if (reservation.owner !== this.owner || reservation.location !== location || !/^b2b256:[A-Za-z0-9_-]{43}$/.test(reservation.markerHash)) {
         return blocked('reservation-receipt-mismatch');
@@ -417,7 +417,6 @@ export class OwnSync {
       }
       authenticatedRecords.set('owner.json', reservation.markerHash);
       observed.set('owner.json', packHash(marker.data));
-      reservedNamespace = true;
     }
     // Read only paths named by the signed index or authenticated at a known protocol path.
     // Unknown files, including legacy transfer files, are never downloaded for inspection.
@@ -443,10 +442,10 @@ export class OwnSync {
     // before publication; an old location remains incomplete without that receipt.
     return inventoryOwnedFiles(listing, {
       owner: this.owner, adapterScope: '', references, authenticatedRecords, foreignPaths: new Set(),
-      // A verified local reservation is the baseline for this namespace: it
-      // was created before any publish and its endpoints match this certified
-      // location. Without it, a current index is not publication history.
-      completeHistory: reservedNamespace,
+      // The setup receipt authenticates the reservation, not every publication
+      // or auxiliary object written afterwards. No exhaustive verified journal
+      // is currently maintained, so history remains explicitly incomplete.
+      completeHistory: false,
     }, observed);
   }
 
