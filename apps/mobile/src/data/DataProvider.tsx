@@ -125,6 +125,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   const app = status.kind === 'ready' ? status.app : null;
 
+  useEffect(() => () => app?.dispose?.(), [app]);
+
   // My name and photo, as my friends will see them (people row of "me").
   useEffect(() => {
     if (!app || !profile) return;

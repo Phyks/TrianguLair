@@ -1,5 +1,6 @@
 import '../polyfills';
-import { Platform } from 'react-native';
+import { Platform, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -43,6 +44,46 @@ function ThemedStack() {
   );
 }
 
+/**
+ * A browser tab must own the origin's write lease before mounting IdentityProvider:
+ * identity initialization can create wrapping keys, so locking only the database is too late.
+ * Web Locks are deliberately required; a browser without them gets no writable session.
+ */
+function BrowserWriterGate({ children }: { children: React.ReactNode }) {
+  const [owned, setOwned] = useState(Platform.OS !== 'web');
+  const [unsupported, setUnsupported] = useState(false);
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+    if (!locks) {
+      setUnsupported(true);
+      return;
+    }
+    let release!: () => void;
+    let active = true;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    void locks.request('triangulair:origin-writer', { mode: 'exclusive' }, async () => {
+      if (!active) return;
+      setOwned(true);
+      await held;
+    }).catch((error: unknown) => {
+      console.error('Could not acquire the browser write lease', error);
+      if (active) setUnsupported(true);
+    });
+    return () => {
+      active = false;
+      release();
+      setOwned(false);
+    };
+  }, []);
+  if (Platform.OS === 'web' && !owned) {
+    return <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 }}>
+      <Text>{unsupported ? 'This browser cannot safely open the writable app. Use a browser with Web Locks support.' : 'Another TrianguLair window is using this profile. Waiting for its write session to close…'}</Text>
+    </View>;
+  }
+  return <>{children}</>;
+}
+
 export default function RootLayout() {
   if (PUBLIC_PAGE) {
     return (
@@ -60,6 +101,7 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <I18nProvider>
         <ThemeProvider>
+          <BrowserWriterGate>
           <IdentityProvider>
             <StorageProvider>
             <DataProvider>
@@ -77,6 +119,7 @@ export default function RootLayout() {
             </DataProvider>
             </StorageProvider>
           </IdentityProvider>
+          </BrowserWriterGate>
         </ThemeProvider>
       </I18nProvider>
     </SafeAreaProvider>

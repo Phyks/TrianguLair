@@ -13,4 +13,6 @@ export interface AppStore {
   flush(): Promise<void>;
   /** Remote wipe, after `DataStore.wipe()`: deletes the database file itself (and stops saving it). */
   erase(): Promise<void>;
+  /** Stops browser lifecycle handlers and closes the in-memory database. */
+  dispose?(): void;
 }
