@@ -27,6 +27,8 @@ export interface StorageState {
    * two writes): on start, if the sharing certificate certifies `to.readUrl`, the move is finished.
    */
   pendingMove: { to: StorageConfig; startedAt: number } | null;
+  /** Durable first-setup intent; retained until the owner reservation is verified. */
+  pendingSetup: { to: StorageConfig; owner: string } | null;
   /**
    * The sharing certificate changed (connect or move) and the index has not been published with
    * it yet: the sync engine publishes it at `current` and every `previous` redirect, then clears this.
@@ -34,7 +36,7 @@ export interface StorageState {
   republishPending: boolean;
 }
 
-export const LOCAL_ONLY: StorageState = { version: STORAGE_STATE_VERSION, current: null, connectedAt: null, lastTestAt: null, previous: [], pendingMove: null, republishPending: false };
+export const LOCAL_ONLY: StorageState = { version: STORAGE_STATE_VERSION, current: null, connectedAt: null, lastTestAt: null, previous: [], pendingMove: null, pendingSetup: null, republishPending: false };
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
@@ -61,6 +63,17 @@ export function parseStorageState(s: string | null): StorageState {
         pendingMove = null;
       }
     }
+    let pendingSetup: StorageState['pendingSetup'] = null;
+    const ps = o['pendingSetup'] as Record<string, unknown> | null | undefined;
+    if (ps && typeof ps === 'object') {
+      try {
+        if (typeof ps['owner'] === 'string') {
+          pendingSetup = { to: parseConfig(ps['to']), owner: ps['owner'] };
+        }
+      } catch {
+        pendingSetup = null;
+      }
+    }
     return {
       version: STORAGE_STATE_VERSION,
       current: o['current'] ? parseConfig(o['current']) : null,
@@ -68,6 +81,7 @@ export function parseStorageState(s: string | null): StorageState {
       lastTestAt: num(o['lastTestAt']),
       previous,
       pendingMove,
+      pendingSetup,
       republishPending: o['republishPending'] === true,
     };
   } catch {

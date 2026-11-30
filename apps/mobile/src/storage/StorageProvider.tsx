@@ -6,11 +6,11 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import { useIdentity } from '../identity/IdentityProvider';
 import type { MasterKeySource, RotationResult } from './certify';
-import type { StorageConfig } from './config';
+import { sameWriteTarget, type StorageConfig } from './config';
 import { readAdapter, writeAdapter } from './adapters';
 import { storageMoveHooks, type OpenInvitationSummary, type StorageAccess } from './interfaces';
 import { REDIRECT_KEEP_MS } from './migration';
-import { initializeOwnerNamespace, ownerScopedConfig } from './namespace';
+import { initializeOwnerNamespace, ownerReservation, ownerScopedConfig } from './namespace';
 import { LOCAL_ONLY, afterMove, parseStorageState, recoverPendingMove, serializeStorageState, type StorageState } from './state';
 
 export interface SwitchResult {
@@ -90,27 +90,36 @@ export function StorageProvider({ children }: { children: ReactNode }) {
   const switchTo = useCallback(
     async (to: StorageConfig, master: MasterKeySource): Promise<SwitchResult> => {
       const before = stateRef.current;
-      // First-time writable setup must never adopt a shared/legacy folder. Make
-      // a dedicated per-owner address and prove exclusive create/read/delete
-      // there before recording a pending move or rotating the certified URL.
-      // Existing configured storage (including beta legacy paths) is untouched.
-      if (!before.current) {
+      // Read-only links remain ordinary read-only links. First writable setup
+      // persists its owner-bound intent before network activity; retries reuse
+      // the exact address and permanent reservation after interruption.
+      if (!before.current && to.kind !== 'https') {
         const owner = identityRef.current.state.kind === 'ready' ? identityRef.current.state.record.owner : '';
-        const scoped = ownerScopedConfig(to, owner);
-        await initializeOwnerNamespace(writeAdapter(scoped));
-        to = scoped;
+        if (before.pendingSetup) {
+          if (before.pendingSetup.owner !== owner) throw new Error('storage: pending namespace belongs to another owner');
+          const retry = ownerScopedConfig(to, owner);
+          if (!sameWriteTarget(before.pendingSetup.to, retry)) {
+            throw new Error('storage: pending namespace is bound to another storage target');
+          }
+          to = retry;
+          await save({ ...before, pendingSetup: { to, owner } });
+        } else {
+          to = ownerScopedConfig(to, owner);
+          await save({ ...before, pendingSetup: { to, owner } });
+        }
+        await initializeOwnerNamespace(to, ownerReservation(owner));
       }
       // 1. Remember the move first: a crash after the certificate is finished on the next start.
-      await save({ ...before, pendingMove: { to, startedAt: Date.now() } });
+      await save({ ...stateRef.current, pendingMove: { to, startedAt: Date.now() } });
       let rotation: RotationResult;
       try {
         rotation = await identityRef.current.rotateSharingCert({ location: to.readUrl }, master);
       } catch (e) {
-        await save({ ...before, pendingMove: null });
+        await save({ ...stateRef.current, pendingMove: null });
         throw e;
       }
       // 2. The new address is certified: switch.
-      const next = afterMove(stateRef.current, to, Date.now(), REDIRECT_KEEP_MS);
+      const next = { ...afterMove(stateRef.current, to, Date.now(), REDIRECT_KEEP_MS), pendingSetup: null };
       await save(next);
       // 3. Publish the index with the new certificate here and as the redirect at the old storages.
       const hooks = storageMoveHooks();

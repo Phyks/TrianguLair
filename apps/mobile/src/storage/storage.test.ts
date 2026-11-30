@@ -16,13 +16,14 @@ import {
   parseConfig,
   readUrlProblem,
   s3PublicUrl,
+  sameWriteTarget,
   type StorageConfig,
   type StorageDraft,
 } from './config';
 import { isScratchPath, runConnectionTest } from './connectionTest';
 import { s3CorsRules, s3PublicReadPolicy, webDavCorsApache } from './fixes';
 import { MigrationCancelled, MigrationConflict, copyAll, planMigration, verifyCopy, verifyPublished } from './migration';
-import { LOCAL_ONLY, afterMove, parseStorageState, recoverPendingMove, serializeStorageState } from './state';
+import { LOCAL_ONLY, afterMove, parseStorageState, recoverPendingMove, serializeStorageState, type StorageState } from './state';
 
 beforeAll(async () => {
   await ready();
@@ -447,5 +448,20 @@ describe('storage state', () => {
     const pending = { ...LOCAL_ONLY, current: A, pendingMove: { to: B, startedAt: 5 } };
     expect(recoverPendingMove(pending, 'https://b.example/', 9, 10)).toMatchObject({ current: B, pendingMove: null });
     expect(recoverPendingMove(pending, 'https://a.example/', 9, 10)).toMatchObject({ current: A, pendingMove: null, previous: [] });
+  });
+
+  it('persists the owner setup intent across restart and keeps legacy/read-only configurations intact', () => {
+    const scoped: StorageConfig = { ...DAV, url: 'https://dav.example/owners/abc/', readUrl: 'https://read.example/owners/abc/' };
+    const pending = { ...LOCAL_ONLY, pendingSetup: { to: scoped, owner: 'ed25519:abc' } };
+    expect(parseStorageState(serializeStorageState(pending))).toEqual(pending);
+
+    const legacy: StorageState = { ...LOCAL_ONLY, current: DAV };
+    expect(parseStorageState(serializeStorageState(legacy))).toEqual(legacy);
+    expect(parseStorageState(serializeStorageState({ ...LOCAL_ONLY, current: A })).current).toEqual(A);
+    // Credential rotation stays on the existing certified namespace; a different
+    // destination cannot resume this pending setup.
+    const refreshed: StorageConfig = { ...scoped, username: 'new-user', password: 'new-password' };
+    expect(sameWriteTarget(scoped, refreshed)).toBe(true);
+    expect(sameWriteTarget(scoped, { ...scoped, url: 'https://other.example/' })).toBe(false);
   });
 });
