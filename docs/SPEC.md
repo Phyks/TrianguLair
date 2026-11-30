@@ -64,11 +64,11 @@ In the app, one adapter per protocol exposes the same operations (list, read, wr
 
 HTTPS-only mode suits someone who publishes rarely (a travel list, a guide); the other three allow automatic synchronization and use on several devices.
 
-### Production channel and storage contracts (T-400 proposal — approval pending)
+### Production channel and storage contracts (T-400 — decisions and remaining gates)
 
-This section is a spec gate, not a release approval. The maintainer must select supported channels and alternatives;
-an independent security reviewer must approve the ownership, publication, deletion, and backup contracts before
-implementation. Until then, the conservative behaviors below are proposals, not claims about existing builds.
+This section records product decisions, not release approval or claims about existing builds. The table at the end
+distinguishes the approved scope from design and qualification work. Security-sensitive storage and backup designs
+require independent review; pending backup-format decisions do not block unrelated approved work.
 
 #### Client × storage decision table
 
@@ -253,7 +253,7 @@ until the user changes them. This preserves the current product decision.
 | Contract area | Current decision | Remaining approval/evidence |
 |---|---|---|
 | Production targets | Native and installable writable PWA; viewer remains an additional route | PWA browser confidentiality review, durability/migration and qualification evidence |
-| Raw publication | Public feature retained; automatic raw operations require backend-specific proof; no protocol approved | Maintainer decision on proposed restriction; independent cross-object guarantee review |
+| Raw publication | Public feature retained; automatic raw operations require backend-specific proof; no protocol approved | Independent review of publication and cleanup guarantees on each supported backend |
 | Ownership/deletion | Maintainer-approved ownership-scoped move/delete contract; unknowns protected and deletes require exact-version precondition | Independent security review and adapter capability evidence |
 | Backup | Separate versioned archive design gate; does not block unrelated approved work | Separate maintainer scope/limits decision; independent crypto review |
 | Import/read budgets | Normal-import budgets approved; existing sync defaults separately identified | T-408/T-409 tests and bounded-transport evidence |
