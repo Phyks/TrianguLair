@@ -7,6 +7,12 @@ All notable changes to TrianguLair are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A deterministic, synthetic native-map capacity workload and device measurement
+  protocol. Physical Android/iPhone measurements remain pending; host timings are
+  not represented as device results.
+
 ## [0.9.0-beta.17] - 2026-11-30
 
 ### Fixed

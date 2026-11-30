@@ -21,6 +21,7 @@
     "web": "node scripts/maplibre-worker.mjs && expo start --web",
     "android": "expo run:android",
     "ios": "expo run:ios",
+    "benchmark:map:workload": "node scripts/map-benchmark.mjs",
     "export:web": "node scripts/maplibre-worker.mjs && expo export --platform web",
     "typecheck": "tsc --noEmit && tsc --noEmit -p e2e",
     "test": "vitest run",
