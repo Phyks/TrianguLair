@@ -104,7 +104,7 @@ Ownership evidence is type-specific and must bind the expected owner and configu
 | Current/historical signed index | Crypto verification for expected owner; certified location equals the configured read address; exact index version/path is in verified current or recorded publication history. |
 | Encrypted pack/media | Exact path and content hash occur in a verified signed index for expected owner; fetched bytes match that hash and the kind-specific path/schema. |
 | Public GeoJSON | Exact path and hash are referenced by the verified owner's signed index; an unreferenced fixed-path file is unknown, even if its name looks familiar. |
-| Redirect at an old location | Valid owner-signed index certifies the old location and points to the current certified location; old endpoint is in recorded move history. |
+| Redirect at an old location | Verify the same owner-signed index for the expected owner; its certificate names the current destination, so reading it at the old endpoint is expected to yield `MOVED`. Bind that old origin to the verified move history and confirm the certified destination is the current one. The index does not certify the old location. |
 | Vault/auxiliary record | Exact protocol-defined path appears in verified index/history or authenticated owner-bound record; decrypt/authenticate and validate owner before treating as owned. |
 | Device key/transfer/scratch/media cache or unrecognized auxiliary | Exact device/path ownership proof and authenticated owner binding are required; otherwise classify unknown. Never infer ownership from filename, directory, or plausible contents alone. |
 
@@ -113,13 +113,15 @@ The inventory result is one of: `complete` (all relevant listings and required h
 `foreign` (verified as another owner's). Only a `complete` inventory may plan destructive work; ambiguous,
 incomplete, foreign, and out-of-scope entries are protected. Unknown bodies are not copied to a destination.
 
-Deletion must not race an unrelated replacement. Bind every delete to the exact version/ETag/revision observed in
-the completed inventory and use an adapter-enforced conditional delete on that same object. A check-then-delete
-without atomic precondition is insufficient. For immutable content-addressed objects, re-read and verify the exact
-expected hash immediately before deletion; if bytes differ, protect the object. If the adapter cannot enforce a
-same-object precondition or the immutable hash proof, automated deletion of that object is unsupported and requires
-an explicit manual action. Re-list/reconcile after each stage; new/unrecognized objects make the result partial, not
-owned by default.
+Deletion must not race an unrelated replacement. Bind every delete to the exact server version/generation observed
+in the completed inventory and require a server-enforced conditional delete for that exact version, or an equally
+strong documented backend guarantee that the object cannot be replaced between verification and deletion.
+Check-then-delete is insufficient. A content-addressed filename on S3/WebDAV is not itself immutable; re-reading and
+hashing the bytes is supplemental evidence only, not a deletion precondition, and ETags (including coarse or
+identical ETags) are not reliable generation identifiers unless the backend documents that guarantee. If the
+adapter/backend cannot provide the required atomic version precondition or equivalent guarantee, protect the object,
+report the operation partial, and require an explicit manual action. Re-list/reconcile after each stage;
+new/unrecognized objects make the result partial, not owned by default.
 
 Deletion has distinct states: `preflight-blocked` (inventory not complete or capability unavailable), `pending`
 (intent durably recorded; writers quiesced), `content-removed` (all inventoried user content objects removed and
