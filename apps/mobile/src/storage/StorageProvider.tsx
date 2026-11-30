@@ -3,6 +3,8 @@
  * The whole state (with credentials) is one secret-store entry; nothing goes to plain settings.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { randomUUID } from 'expo-crypto';
+import type { OwnedInventory } from '@triangulair/storage';
 
 import { useIdentity } from '../identity/IdentityProvider';
 import type { MasterKeySource, RotationResult } from './certify';
@@ -10,7 +12,7 @@ import { sameWriteTarget, type StorageConfig } from './config';
 import { readAdapter, writeAdapter } from './adapters';
 import { storageMoveHooks, type OpenInvitationSummary, type StorageAccess } from './interfaces';
 import { REDIRECT_KEEP_MS } from './migration';
-import { initializeOwnerNamespace, ownerReservation, ownerScopedConfig } from './namespace';
+import { initializeOwnerNamespace, ownerReservation, ownerScopedConfig, storageScopes, verifyOwnerReservation, type OwnerReservationReceipt } from './namespace';
 import { LOCAL_ONLY, afterMove, parseStorageState, recoverPendingMove, serializeStorageState, type StorageState } from './state';
 
 export interface SwitchResult {
@@ -38,6 +40,8 @@ export interface StorageApi {
   draft: StorageConfig | null;
   setDraft(c: StorageConfig | null): void;
   access: StorageAccess;
+  /** Read-only check of current endpoints, reservation receipt, signed index and owned files. */
+  ownershipInventory(): Promise<OwnedInventory | null>;
 }
 
 const StorageContext = createContext<StorageApi | null>(null);
@@ -53,6 +57,7 @@ export function StorageProvider({ children }: { children: ReactNode }) {
   stateRef.current = state;
   const identityRef = useRef(identity);
   identityRef.current = identity;
+  const switching = useRef(false);
 
   const save = useCallback(
     async (next: StorageState) => {
@@ -89,53 +94,66 @@ export function StorageProvider({ children }: { children: ReactNode }) {
 
   const switchTo = useCallback(
     async (to: StorageConfig, master: MasterKeySource): Promise<SwitchResult> => {
-      const before = stateRef.current;
-      // Read-only links remain ordinary read-only links. First writable setup
-      // persists its owner-bound intent before network activity; retries reuse
-      // the exact address and permanent reservation after interruption.
-      if (!before.current && to.kind !== 'https') {
-        const owner = identityRef.current.state.kind === 'ready' ? identityRef.current.state.record.owner : '';
-        if (before.pendingSetup) {
-          if (before.pendingSetup.owner !== owner) throw new Error('storage: pending namespace belongs to another owner');
-          const retry = ownerScopedConfig(to, owner);
-          if (!sameWriteTarget(before.pendingSetup.to, retry)) {
-            throw new Error('storage: pending namespace is bound to another storage target');
-          }
-          to = retry;
-          await save({ ...before, pendingSetup: { to, owner } });
-        } else {
-          to = ownerScopedConfig(to, owner);
-          await save({ ...before, pendingSetup: { to, owner } });
-        }
-        await initializeOwnerNamespace(to, ownerReservation(owner));
-      }
-      // 1. Remember the move first: a crash after the certificate is finished on the next start.
-      await save({ ...stateRef.current, pendingMove: { to, startedAt: Date.now() } });
-      let rotation: RotationResult;
+      if (switching.current) throw new Error('storage: another switch is already in progress');
+      switching.current = true;
       try {
-        rotation = await identityRef.current.rotateSharingCert({ location: to.readUrl }, master);
-      } catch (e) {
-        await save({ ...stateRef.current, pendingMove: null });
-        throw e;
-      }
-      // 2. The new address is certified: switch.
-      const next = { ...afterMove(stateRef.current, to, Date.now(), REDIRECT_KEEP_MS), pendingSetup: null };
-      await save(next);
-      // 3. Publish the index with the new certificate here and as the redirect at the old storages.
-      const hooks = storageMoveHooks();
-      let published = false;
-      let cancelled: OpenInvitationSummary[] = [];
-      if (hooks) {
-        cancelled = await hooks.openInvitations(rotation.previous).catch(() => []);
-        try {
-          await hooks.publishAfterMove({ cert: rotation.cert, to: writeAdapter(to), redirects: next.previous.map((p) => writeAdapter(p.config)) });
-          await save({ ...stateRef.current, republishPending: false });
-          published = true;
-        } catch (e) {
-          console.warn('Publishing after the move failed; the sync engine retries', e);
+        const before = stateRef.current;
+        // Read-only links remain ordinary read-only links. First writable setup
+        // persists its owner-bound intent before network activity; retries reuse
+        // the exact address and permanent reservation after interruption.
+        if (!before.current && to.kind !== 'https') {
+          const owner = identityRef.current.state.kind === 'ready' ? identityRef.current.state.record.owner : '';
+          if (before.pendingSetup) {
+            const retry = ownerScopedConfig(to, owner);
+            const reusable = before.pendingSetup.owner === owner && sameWriteTarget(before.pendingSetup.to, retry);
+            if (!reusable) {
+              // Abandon only local intent. The remote reservation, if any, is
+              // immutable and remains as a harmless orphan; no remote deletion.
+              await save({ ...before, pendingSetup: null });
+            } else {
+              to = retry;
+            }
+          }
+          if (!stateRef.current.pendingSetup) {
+            to = ownerScopedConfig(to, owner);
+            await save({ ...stateRef.current, pendingSetup: { to, owner, nonce: randomUUID() } });
+          }
+          const pending = stateRef.current.pendingSetup!;
+          const markerHash = await initializeOwnerNamespace(to, ownerReservation(owner, pending.nonce));
+          const scopes = storageScopes(to);
+          const ownerReceipt = { owner, location: to.readUrl, ...scopes, markerHash };
+          await save({ ...stateRef.current, ownerReceipt });
         }
+        // 1. Remember the move first: a crash after the certificate is finished on the next start.
+        await save({ ...stateRef.current, pendingMove: { to, startedAt: Date.now() } });
+        let rotation: RotationResult;
+        try {
+          rotation = await identityRef.current.rotateSharingCert({ location: to.readUrl }, master);
+        } catch (e) {
+          await save({ ...stateRef.current, pendingMove: null });
+          throw e;
+        }
+        // 2. The new address is certified: switch.
+        const next = { ...afterMove(stateRef.current, to, Date.now(), REDIRECT_KEEP_MS), pendingSetup: null };
+        await save(next);
+        // 3. Publish the index with the new certificate here and as the redirect at the old storages.
+        const hooks = storageMoveHooks();
+        let published = false;
+        let cancelled: OpenInvitationSummary[] = [];
+        if (hooks) {
+          cancelled = await hooks.openInvitations(rotation.previous).catch(() => []);
+          try {
+            await hooks.publishAfterMove({ cert: rotation.cert, to: writeAdapter(to), redirects: next.previous.map((p) => writeAdapter(p.config)) });
+            await save({ ...stateRef.current, republishPending: false });
+            published = true;
+          } catch (e) {
+            console.warn('Publishing after the move failed; the sync engine retries', e);
+          }
+        }
+        return { rotation, cancelled, published };
+      } finally {
+        switching.current = false;
       }
-      return { rotation, cancelled, published };
     },
     [save],
   );
@@ -168,6 +186,19 @@ export function StorageProvider({ children }: { children: ReactNode }) {
       draft,
       setDraft,
       access,
+      async ownershipInventory() {
+        const current = stateRef.current.current;
+        const receipt = stateRef.current.ownerReceipt;
+        if (!current || current.kind === 'https') return null;
+        const owner = identityRef.current.state.kind === 'ready' ? identityRef.current.state.record.owner : '';
+        if (receipt) {
+          if (owner !== receipt.owner) throw new Error('storage: reservation receipt belongs to another owner');
+          await verifyOwnerReservation(current, receipt);
+        }
+        const hooks = storageMoveHooks();
+        if (!hooks) throw new Error('storage: sync ownership verifier is unavailable');
+        return hooks.ownershipInventory(receipt ? { owner: receipt.owner, location: receipt.location, markerHash: receipt.markerHash } : undefined);
+      },
     };
   }, [loaded, state, switchTo, save, draft]);
 

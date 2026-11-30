@@ -33,7 +33,7 @@ import {
   type VaultRecords,
 } from '@triangulair/crypto';
 import type { DataStore } from '@triangulair/data';
-import { HttpsReadOnlyAdapter, type StorageAdapter } from '@triangulair/storage';
+import { HttpsReadOnlyAdapter, type OwnedInventory, type StorageAdapter } from '@triangulair/storage';
 import {
   ContactBook,
   DEVICES_KEY,
@@ -933,6 +933,14 @@ export class SyncController implements StorageMoveHooks {
     return this.exclusive(async () => {
       await this.republish(args.cert, args.to, args.redirects);
       this.d.onChange();
+    });
+  }
+
+  ownershipInventory(receipt?: { owner: string; location: string; markerHash: string }): Promise<OwnedInventory> {
+    return this.exclusive(async () => {
+      const engine = await this.engineReady();
+      if (!engine.own) throw new Error('sync: no writable own storage to inventory');
+      return engine.own.ownershipInventory(receipt);
     });
   }
 

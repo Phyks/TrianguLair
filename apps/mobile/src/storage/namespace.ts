@@ -1,4 +1,4 @@
-import { parseKey } from '@triangulair/crypto';
+import { packHash, parseKey } from '@triangulair/crypto';
 import { PreconditionFailed, type StorageAdapter } from '@triangulair/storage';
 
 import type { StorageConfig } from './config';
@@ -34,13 +34,36 @@ export function ownerScopedConfig(config: StorageConfig, owner: string): Storage
 }
 
 /** Durable, idempotent owner reservation. The intent is stored locally first. */
-export function ownerReservation(owner: string): Uint8Array {
+export function ownerReservation(owner: string, nonce: string): Uint8Array {
   try {
     parseKey('ed25519', owner, 'storage owner');
   } catch {
     throw new Error('storage: invalid owner identifier for namespace');
   }
-  return new TextEncoder().encode(JSON.stringify({ version: 1, owner }));
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(nonce)) {
+    throw new Error('storage: invalid namespace nonce');
+  }
+  return new TextEncoder().encode(JSON.stringify({ version: 1, owner, nonce }));
+}
+
+export function storageScopes(config: StorageConfig): { writeScope: string; readScope: string } {
+  if (config.kind === 'https') return { writeScope: '', readScope: config.readUrl };
+  if (config.kind === 'webdav') {
+    const u = new URL(config.url);
+    return { writeScope: `webdav:${u.origin}${u.pathname}`, readScope: config.readUrl };
+  }
+  return {
+    writeScope: `s3:${config.endpoint}/${config.bucket}/${config.prefix}`,
+    readScope: config.readUrl,
+  };
+}
+
+export interface OwnerReservationReceipt {
+  owner: string;
+  location: string;
+  writeScope: string;
+  readScope: string;
+  markerHash: string;
 }
 
 /**
@@ -52,8 +75,8 @@ export async function initializeOwnerNamespace(
   config: StorageConfig,
   expected: Uint8Array,
   adapters?: { write: StorageAdapter; read: StorageAdapter },
-): Promise<void> {
-  if (config.kind === 'https') return;
+): Promise<string> {
+  if (config.kind === 'https') throw new Error('storage: read-only configuration has no owner reservation');
   const write = adapters?.write ?? writeAdapter(config);
   const read = adapters?.read ?? readAdapter(config);
   if (write.capabilities.readOnly || !write.capabilities.list || !write.capabilities.conditionalWrites) {
@@ -85,5 +108,28 @@ export async function initializeOwnerNamespace(
   const finalList = await write.list('');
   if (finalList.length !== 1 || finalList[0]?.path !== OWNER_RESERVATION_PATH) {
     throw new Error('storage: owner namespace contains unrelated data');
+  }
+  return packHash(expected);
+}
+
+/** Read-only verification against a locally persisted receipt and exact current endpoints. */
+export async function verifyOwnerReservation(
+  config: StorageConfig,
+  receipt: OwnerReservationReceipt,
+  adapter: StorageAdapter = readAdapter(config),
+): Promise<void> {
+  if (config.kind === 'https') throw new Error('storage: read-only storage has no writable owner reservation');
+  const scopes = storageScopes(config);
+  try {
+    parseKey('ed25519', receipt.owner, 'storage owner');
+  } catch {
+    throw new Error('storage: invalid reservation receipt owner');
+  }
+  if (receipt.location !== config.readUrl || scopes.writeScope !== receipt.writeScope || scopes.readScope !== receipt.readScope) {
+    throw new Error('storage: reservation receipt does not match configured endpoints');
+  }
+  const marker = await adapter.get(OWNER_RESERVATION_PATH, { maxBytes: MAX_RESERVATION_BYTES });
+  if (!marker || packHash(marker.data) !== receipt.markerHash) {
+    throw new Error('storage: public owner reservation does not match verified receipt');
   }
 }

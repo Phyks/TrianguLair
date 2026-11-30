@@ -154,6 +154,13 @@ export interface PreviousVaultKey {
   revoked: string[];
 }
 
+/** Locally persisted receipt created only after both write and public-read verification. */
+export interface OwnershipReservationReceipt {
+  owner: string;
+  location: string;
+  markerHash: string;
+}
+
 export interface OwnSyncOptions {
   store: DataStore;
   storage: StorageAdapter;
@@ -371,7 +378,7 @@ export class OwnSync {
   }
 
   /** Read-only preflight. Never pull/merge a document or publish while deciding ownership. */
-  async ownershipInventory(): Promise<OwnedInventory> {
+  async ownershipInventory(reservation?: OwnershipReservationReceipt): Promise<OwnedInventory> {
     const blocked = (reason: string): OwnedInventory => ({
       status: 'incomplete', owner: this.owner, adapterScope: '', entries: [], deletionCapability: 'unsupported', reason,
     });
@@ -388,6 +395,30 @@ export class OwnSync {
     if (index.public) references.set(index.public.file, index.public.hash);
     const authenticatedRecords = new Map([[INDEX_PATH, packHash(raw.data)]]);
     const observed = new Map(authenticatedRecords);
+    let reservedNamespace = false;
+    if (reservation) {
+      if (reservation.owner !== this.owner || reservation.location !== location || !/^b2b256:[A-Za-z0-9_-]{43}$/.test(reservation.markerHash)) {
+        return blocked('reservation-receipt-mismatch');
+      }
+      if (!listing.some(({ path }) => path === 'owner.json')) return blocked('owner-reservation-missing');
+      const marker = await this.storage.get('owner.json', { maxBytes: 1024 });
+      if (!marker || packHash(marker.data) !== reservation.markerHash) return blocked('owner-reservation-changed');
+      let body: unknown;
+      try {
+        body = JSON.parse(new TextDecoder().decode(marker.data));
+      } catch {
+        return blocked('owner-reservation-damaged');
+      }
+      const reservationBody = body as { version?: unknown; owner?: unknown; nonce?: unknown } | null;
+      if (!reservationBody || reservationBody.version !== 1 || reservationBody.owner !== this.owner ||
+        typeof reservationBody.nonce !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(reservationBody.nonce)) {
+        return blocked('owner-reservation-owner-mismatch');
+      }
+      authenticatedRecords.set('owner.json', reservation.markerHash);
+      observed.set('owner.json', packHash(marker.data));
+      reservedNamespace = true;
+    }
     // Read only paths named by the signed index or authenticated at a known protocol path.
     // Unknown files, including legacy transfer files, are never downloaded for inspection.
     const listed = new Set(listing.map(({ path }) => path));
@@ -408,10 +439,14 @@ export class OwnSync {
     const latest = await this.storage.get(INDEX_PATH, { maxBytes: this.limits.indexBytes });
     if (!latest || !bytesEqual(raw.data, latest.data)) return blocked('index-changed');
     // A legacy anchor records the latest revision, not an exhaustive publication journal.
-    // Only a first-generation index has no earlier publications to account for.
+    // Only the locally verified reservation proves this namespace started empty
+    // before publication; an old location remains incomplete without that receipt.
     return inventoryOwnedFiles(listing, {
       owner: this.owner, adapterScope: '', references, authenticatedRecords, foreignPaths: new Set(),
-      completeHistory: index.seq === 1 && this.rot === 0 && anchor.seq === index.seq,
+      // A verified local reservation is the baseline for this namespace: it
+      // was created before any publish and its endpoints match this certified
+      // location. Without it, a current index is not publication history.
+      completeHistory: reservedNamespace,
     }, observed);
   }
 

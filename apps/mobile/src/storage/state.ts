@@ -28,7 +28,9 @@ export interface StorageState {
    */
   pendingMove: { to: StorageConfig; startedAt: number } | null;
   /** Durable first-setup intent; retained until the owner reservation is verified. */
-  pendingSetup: { to: StorageConfig; owner: string } | null;
+  pendingSetup: { to: StorageConfig; owner: string; nonce: string } | null;
+  /** Secret-store receipt binding a successful reservation to these exact endpoints. */
+  ownerReceipt: { owner: string; location: string; writeScope: string; readScope: string; markerHash: string } | null;
   /**
    * The sharing certificate changed (connect or move) and the index has not been published with
    * it yet: the sync engine publishes it at `current` and every `previous` redirect, then clears this.
@@ -36,7 +38,7 @@ export interface StorageState {
   republishPending: boolean;
 }
 
-export const LOCAL_ONLY: StorageState = { version: STORAGE_STATE_VERSION, current: null, connectedAt: null, lastTestAt: null, previous: [], pendingMove: null, pendingSetup: null, republishPending: false };
+export const LOCAL_ONLY: StorageState = { version: STORAGE_STATE_VERSION, current: null, connectedAt: null, lastTestAt: null, previous: [], pendingMove: null, pendingSetup: null, ownerReceipt: null, republishPending: false };
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
@@ -67,12 +69,22 @@ export function parseStorageState(s: string | null): StorageState {
     const ps = o['pendingSetup'] as Record<string, unknown> | null | undefined;
     if (ps && typeof ps === 'object') {
       try {
-        if (typeof ps['owner'] === 'string') {
-          pendingSetup = { to: parseConfig(ps['to']), owner: ps['owner'] };
+        if (typeof ps['owner'] === 'string' && typeof ps['nonce'] === 'string') {
+          pendingSetup = { to: parseConfig(ps['to']), owner: ps['owner'], nonce: ps['nonce'] };
         }
       } catch {
         pendingSetup = null;
       }
+    }
+    let ownerReceipt: StorageState['ownerReceipt'] = null;
+    const receipt = o['ownerReceipt'] as Record<string, unknown> | null | undefined;
+    if (receipt && typeof receipt === 'object' &&
+      typeof receipt['owner'] === 'string' && typeof receipt['location'] === 'string' && typeof receipt['writeScope'] === 'string' &&
+      typeof receipt['readScope'] === 'string' && typeof receipt['markerHash'] === 'string') {
+      ownerReceipt = {
+        owner: receipt['owner'], location: receipt['location'], writeScope: receipt['writeScope'],
+        readScope: receipt['readScope'], markerHash: receipt['markerHash'],
+      };
     }
     return {
       version: STORAGE_STATE_VERSION,
@@ -82,6 +94,7 @@ export function parseStorageState(s: string | null): StorageState {
       previous,
       pendingMove,
       pendingSetup,
+      ownerReceipt,
       republishPending: o['republishPending'] === true,
     };
   } catch {
@@ -95,6 +108,7 @@ export function serializeStorageState(s: StorageState): string {
 
 /** State after a move to `to` is certified: the old storage becomes a redirect. */
 export function afterMove(s: StorageState, to: StorageConfig, now: number, keepMs: number): StorageState {
+  const completedFirstSetup = !!s.pendingSetup && JSON.stringify(s.pendingSetup.to) === JSON.stringify(to);
   const previous = s.current ? [{ config: s.current, movedAt: now, keepUntil: now + keepMs }, ...s.previous] : s.previous;
   return {
     ...s,
@@ -104,6 +118,8 @@ export function afterMove(s: StorageState, to: StorageConfig, now: number, keepM
     // A storage we come back to is no longer a mere redirect.
     previous: previous.filter((p) => p.config.readUrl !== to.readUrl),
     pendingMove: null,
+    pendingSetup: null,
+    ownerReceipt: completedFirstSetup ? s.ownerReceipt : null,
     republishPending: true,
   };
 }

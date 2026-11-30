@@ -452,7 +452,11 @@ describe('storage state', () => {
 
   it('persists the owner setup intent across restart and keeps legacy/read-only configurations intact', () => {
     const scoped: StorageConfig = { ...DAV, url: 'https://dav.example/owners/abc/', readUrl: 'https://read.example/owners/abc/' };
-    const pending = { ...LOCAL_ONLY, pendingSetup: { to: scoped, owner: 'ed25519:abc' } };
+    const pending = {
+      ...LOCAL_ONLY,
+      pendingSetup: { to: scoped, owner: 'ed25519:abc', nonce: '00000000-0000-4000-8000-000000000001' },
+      ownerReceipt: { owner: 'ed25519:abc', location: 'https://read.example/owners/abc/', writeScope: 'webdav:https://dav.example/owners/abc/', readScope: 'https://read.example/owners/abc/', markerHash: `b2b256:${'A'.repeat(43)}` },
+    };
     expect(parseStorageState(serializeStorageState(pending))).toEqual(pending);
 
     const legacy: StorageState = { ...LOCAL_ONLY, current: DAV };
@@ -463,5 +467,16 @@ describe('storage state', () => {
     const refreshed: StorageConfig = { ...scoped, username: 'new-user', password: 'new-password' };
     expect(sameWriteTarget(scoped, refreshed)).toBe(true);
     expect(sameWriteTarget(scoped, { ...scoped, url: 'https://other.example/' })).toBe(false);
+  });
+
+  it('retains the verified reservation receipt when an interrupted first setup is recovered', () => {
+    const setup = {
+      ...LOCAL_ONLY,
+      pendingSetup: { to: B, owner: 'ed25519:abc', nonce: '00000000-0000-4000-8000-000000000001' },
+      pendingMove: { to: B, startedAt: 5 },
+      ownerReceipt: { owner: 'ed25519:abc', location: B.readUrl, writeScope: 'webdav:https://dav.example/', readScope: B.readUrl, markerHash: `b2b256:${'A'.repeat(43)}` },
+    };
+    const recovered = recoverPendingMove(setup, B.readUrl, 9, 10);
+    expect(recovered).toMatchObject({ current: B, pendingMove: null, pendingSetup: null, ownerReceipt: setup.ownerReceipt });
   });
 });
