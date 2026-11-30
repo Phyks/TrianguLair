@@ -50,6 +50,7 @@ function SyncScreen() {
   const cfg = storage.state.current;
   const lastOk = Math.max(status?.lastSuccess ?? 0, snap?.lastOwnSuccess ?? 0) || null;
   const ctl = sync.controller();
+  const publicAction = ctl?.pendingPublicPublication() ?? null;
   // Space used: listed once the engine is ready, again after each successful pass of my storage.
   const spaceKey = `${snap?.publishes ? 1 : 0}:${lastOk ?? 0}:${note?.id ?? ''}`;
   useEffect(() => {
@@ -93,6 +94,22 @@ function SyncScreen() {
                 <Text style={[styles.muted, { color: c.textMuted }]} maxFontSizeMultiplier={2} testID="sync-pending">
                   {t('sync.pending', { count: status.pending })}
                 </Text>
+              )}
+              {publicAction && (
+                <View style={{ gap: 8 }} testID="sync-public-action">
+                  <Banner tone="warning">{t(publicAction.action === 'withdraw' ? 'sync.public.withdraw' : 'sync.public.publish')}</Banner>
+                  <Text style={[styles.muted, { color: c.text }]} selectable maxFontSizeMultiplier={2}>
+                    {t('sync.public.instructions', { path: publicAction.path, url: publicAction.url ?? t('sync.public.noUrl') })}
+                  </Text>
+                  {publicAction.action === 'publish' && publicAction.bytes.length > 0 && (
+                    <Text style={[styles.muted, { color: c.textMuted, fontSize: 12 }]} selectable testID="sync-public-export">
+                      {new TextDecoder().decode(publicAction.bytes)}
+                    </Text>
+                  )}
+                  {publicAction.action === 'withdraw' && (
+                    <Text style={[styles.muted, { color: c.text }]} selectable maxFontSizeMultiplier={2}>{t('sync.public.withdrawSteps')}</Text>
+                  )}
+                </View>
               )}
               {note && status && (
                 <View style={{ gap: 8 }} testID={`sync-problem-${note.id}`}>

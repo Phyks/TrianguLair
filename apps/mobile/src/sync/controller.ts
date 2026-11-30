@@ -1333,6 +1333,11 @@ export class SyncController implements StorageMoveHooks {
     }
   }
 
+  /** Pending raw GeoJSON action; payload is plaintext and must only be shown/exported explicitly. */
+  pendingPublicPublication() {
+    return this.wiped ? null : this.engine?.own?.pendingPublicPublication() ?? null;
+  }
+
   /**
    * "Keep" on a friend whose storage has not answered for months: their places stay, and the offer
    * comes back only after as long again ("Remove" is `setPolicy(owner, { follow: false })`).

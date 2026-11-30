@@ -321,6 +321,22 @@ describe('lists shared with friends', () => {
 });
 
 describe('public lists', () => {
+  it('keeps raw publication manual and exposes the durable aggregate payload without blocking encrypted sync', async () => {
+    const w = new World();
+    const a = addDevice(w, makeUser(w, 'manual-public'));
+    a.store.putSave({ place: point(91, 'Public entry') });
+    const list = a.store.createList({ name: 'Still public', kind: 'manual', visibility: 'public' });
+    a.store.addToList(list, 'osm:node/91');
+    const result = await a.engine.sync();
+    expect(result.own?.published).toBe(true);
+    expect((await w.readAdapter(a.user.location).get('public/lists.geojson'))).toBeNull();
+    const pending = a.engine.own!.pendingPublicPublication();
+    expect(pending).toMatchObject({ action: 'publish', state: 'action-required', path: 'public/lists.geojson' });
+    const geo = JSON.parse(new TextDecoder().decode(pending!.bytes));
+    expect(geo.triangulair.lists.map((l: { name: string }) => l.name)).toEqual(['Still public']);
+    expect(a.engine.own!.index!.public).toBeUndefined();
+  });
+
   it('the file is valid GeoJSON with attribution and uMap styles; a public list is followed by link', async () => {
     const w = new World();
     const a = addDevice(w, makeUser(w, 'anna'), { author: 'Anna' });

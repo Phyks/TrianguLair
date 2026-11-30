@@ -289,6 +289,8 @@ export interface PublishReport {
   ownDoc: 'none' | 'delta' | 'full';
   pull: PullResult;
   photos: PhotosReport;
+  /** Public-list raw-file work is intentionally manual on current adapters. */
+  publicActionRequired?: 'publish' | 'withdraw' | 'uncertain';
 }
 
 const MANIFEST = 'manifest';
@@ -850,6 +852,19 @@ export class OwnSync {
         this.st.set('own:garbage', [...orphans]);
       });
       const b = this.build(pull, items, audiences, photos);
+      const publicChanged = (b.index.public?.hash ?? null) !== (pull.index?.public?.hash ?? null) ||
+        b.publicFile !== null;
+      if (publicChanged) {
+        // Persist before any remote change. This lets a fresh client surface
+        // and retry the manual action after a crash or a failed index commit.
+        const action = b.publicFile ? 'publish' : 'withdraw';
+        const expected = b.publicFile ? publicEntry(b.publicFile, PUBLIC_LISTS_NAME) : undefined;
+        this.st.setBytes('own:public-pending:bytes', b.publicFile ?? new Uint8Array());
+        this.st.set('own:public-pending', {
+          action, hash: expected?.hash ?? null, path: PUBLIC_LISTS_PATH,
+          state: 'action-required', updatedAt: this.nowMs(),
+        });
+      }
       const photoReport: PhotosReport = { uploaded: photos.uploaded, renewed: photos.renewed, waiting: photos.waiting, dropped: photos.dropped, ...(photos.quota !== undefined && { quota: photos.quota }) };
       const report: PublishReport = {
         published: false, seq: pull.index?.seq ?? null, attempts: attempt, conflicts, packsWritten: b.writes.size,
@@ -869,10 +884,6 @@ export class OwnSync {
           if (!(e instanceof PreconditionFailed)) throw e; // content-addressed: same name, same bytes
         }
       });
-      if (b.publicFile) {
-        report.bytesUploaded += b.publicFile.length;
-        await this.storage.put(PUBLIC_LISTS_PATH, b.publicFile, { contentType: 'application/geo+json' });
-      }
       const text = serialize(b.index);
       const bytes = utf8(text);
       let ok = true;
@@ -955,8 +966,8 @@ export class OwnSync {
       const listed = new Set(b.index.packs.map((p) => p.file));
       const last = this.st.get<string[]>('own:published') ?? [];
       // Files of a stale index (a rolled-back copy, a fork, a revoked device's) are superseded too.
-      const garbage = [...new Set([...b.drop, ...last, ...orphans, ...pull.staleFiles])].filter((f) => !listed.has(f));
-      if (!b.index.public && pull.index?.public) garbage.push(PUBLIC_LISTS_PATH);
+      const garbage = [...new Set([...b.drop, ...last, ...orphans, ...pull.staleFiles])]
+        .filter((f) => f !== PUBLIC_LISTS_PATH && !listed.has(f));
       // Files of my document that this publication supersedes are deleted by the next one, not now:
       // on a server without atomic compare-and-swap another device's index built on the same base can
       // still replace ours after every check we can make, and it lists them (the storage alone must
@@ -964,7 +975,10 @@ export class OwnSync {
       // publication shows nothing to anyone; everything else (friends' packs, photos re-sealed because
       // someone lost access) is deleted at once.
       const deferred = garbage.filter((f) => priorDocs.has(f));
-      const left: string[] = [...deferred];
+      // Older versions could put the raw fixed path in the ordinary garbage
+      // queue. Never let a generic retry delete it: it may contain other
+      // public lists, and old devices may still write it.
+      const left: string[] = [...deferred, ...(orphans.has(PUBLIC_LISTS_PATH) ? [PUBLIC_LISTS_PATH] : [])];
       await mapLimit(garbage.filter((f) => !priorDocs.has(f)), this.o.concurrency ?? 6, async (f) => {
         try {
           await this.storage.delete(f);
@@ -982,9 +996,36 @@ export class OwnSync {
       report.published = true;
       report.seq = b.index.seq;
       report.conflicts = conflicts;
+      const publicPending = this.st.get<{ action: 'publish' | 'withdraw'; state: string }>('own:public-pending');
+      if (publicPending?.state === 'action-required') {
+        report.publicActionRequired = publicPending.action;
+      }
       return report;
     }
     throw new PreconditionFailed(INDEX_PATH, { detail: `lost the race too many times: ${lost.join(', ')}` });
+  }
+
+  /** Durable manual-publication payload and current origin URL, if configured. */
+  pendingPublicPublication(): {
+    action: 'publish' | 'withdraw' | 'uncertain';
+    state: 'action-required' | 'uncertain';
+    hash: string | null;
+    path: string;
+    url: string | null;
+    bytes: Uint8Array;
+  } | null {
+    const pending = this.st.get<{
+      action: 'publish' | 'withdraw' | 'uncertain';
+      state: 'action-required' | 'uncertain';
+      hash: string | null;
+      path: string;
+    }>('own:public-pending');
+    if (!pending) return null;
+    return {
+      ...pending,
+      url: this.storage.capabilities.publicUrl(PUBLIC_LISTS_PATH),
+      bytes: this.st.getBytes('own:public-pending:bytes') ?? new Uint8Array(),
+    };
   }
 
   /** Builds the next index from the local state and what the pull found (synchronous). */
@@ -1356,6 +1397,11 @@ export class OwnSync {
     const publicFile = buildPublicLists(repo, items, { owner: this.owner, tagNames: this.book.publicTagNames(), ...(this.o.author && { author: this.o.author }) });
     const pub = publicFile ? publicEntry(publicFile, PUBLIC_LISTS_NAME) : undefined;
     const publicChanged = (pub?.hash ?? null) !== (prev?.public?.hash ?? null);
+    // Raw GeoJSON and index.json have no reviewed cross-object commit protocol.
+    // On update retain the old authenticated reference until the explicit
+    // manual upload/read-back workflow is completed; on withdrawal revoke the
+    // index reference now, but retain the raw object and mark withdrawal pending.
+    const desiredPublic = pub ? (publicChanged ? prev?.public : pub) : undefined;
 
     entries.sort((a, b) => (a.hash < b.hash ? -1 : 1));
     const anchor = this.anchor();
@@ -1368,7 +1414,7 @@ export class OwnSync {
       vaultDataKey: this.sharing.vaultDataKey,
       invitations: this.book.invitations().map((i) => i.invitation),
       ...(this.o.move && { move: this.o.move }),
-      ...(pub && { public: pub }),
+      ...(desiredPublic && { public: desiredPublic }),
       ...(previous && { previous }),
       now,
     });
