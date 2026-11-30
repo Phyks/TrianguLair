@@ -7,6 +7,12 @@ All notable changes to TrianguLair are listed here. The format follows
 
 ## [Unreleased]
 
+### Documentation
+
+- Added the T-400 proposed production contracts for storage ownership/deletion/public publication, backup scope,
+  channel boundaries, transport, capacity, and sharing defaults. Human maintainer and independent security approvals
+  remain pending; this is not a release approval.
+
 ## [0.9.0-beta.17] - 2026-11-30
 
 ### Fixed

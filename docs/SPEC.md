@@ -64,6 +64,126 @@ In the app, one adapter per protocol exposes the same operations (list, read, wr
 
 HTTPS-only mode suits someone who publishes rarely (a travel list, a guide); the other three allow automatic synchronization and use on several devices.
 
+### Production channel and storage contracts (T-400 proposal — approval pending)
+
+This section is a spec gate, not a release approval. The maintainer must select supported channels and alternatives;
+an independent security reviewer must approve the ownership, publication, deletion, and backup contracts before
+implementation. Until then, the conservative behaviors below are proposals, not claims about existing builds.
+
+#### Client × storage decision table
+
+“Managed writable” means the adapter provides server-enforced conditional create/update/delete for the relevant
+object. “Emulated-conditional” means the adapter approximates compare-and-swap with read/check/write/read-back;
+this detects some races but is not a lock or a fence. “Read-only” includes HTTPS publishing performed out of band.
+The viewer is always anonymous and read-only; it does not open a personal database, create an identity, or write to
+storage.
+
+| Client generation | Storage mode | Native app | Writable beta web | Public viewer |
+|---|---|---|---|---|
+| New | Local-only | Supported; local data only, no remote publication or remote deletion claim. | Supported only as the separately isolated beta writer, with exclusive origin-wide writer ownership and an at-rest confidentiality design; otherwise unsupported. | Supported; anonymous public-file GET only. |
+| New | Managed writable | Supported; dedicated owner namespace, verified ownership inventory, conditional publication and resumable owned-object cleanup. | Beta only, same namespace and semantics; durable single-writer browser store required. | Supported; anonymous public-file GET only, no credentials. |
+| New | Emulated-conditional | Supported only with explicit race warning; no guarantee of serialized publication or irreversible remote withdrawal. Disable direct anonymous raw links and destructive bulk operations unless independently fenced. | Same restrictions plus beta durability/confidentiality requirements. | Supported; anonymous GET only. |
+| New | Read-only | Supported as local-only editing with explicit manual export/publication; never report remote sync or deletion as complete. | Unsupported as a personal writer; viewer remains available. | Supported; anonymous GET only. |
+| Legacy beta | Local-only | Read existing local data; preserve legacy recovery/export path. | Existing beta data must remain accessible for explicit unlock/export/migration; no silent viewer overwrite. | Supported; viewer creates no personal state. |
+| Legacy beta | Managed writable | Read existing certified address and existing folder; do not bulk-delete/move based on path or listing alone. Require verified ownership and explicit migration to a dedicated namespace before new writes. | Keep the legacy beta origin and writable data path available for export/migration; do not silently replace it with a viewer. | Supported; viewer is separate and must not touch beta data. |
+| Legacy beta | Emulated-conditional | Read-only compatibility where safe; no claim of publication fencing or confirmed withdrawal. Offer export/manual action; do not bulk-delete. | Preserve explicit beta export/migration; disable unsafe publish/delete operations. | Supported; anonymous GET only. |
+| Legacy beta | Read-only | Read where the signed certificate and certified address validate; edits remain local and exportable. | Preserve export access; no in-place conversion to viewer. | Supported; anonymous GET only. |
+
+Legacy means clients/storage layouts already in use before the new namespace contract. A recognized path, successful
+listing, empty prefix, familiar filename, or empty index is not ownership evidence. New writable setups use a fresh
+per-owner namespace and record its identity at initialization. Bulk move/delete requires the expected owner and
+scope, a verified signed index or recorded publication history, and verified auxiliary records for each candidate.
+Unknown, ambiguous, out-of-scope, or incompletely listed objects are protected and reported as unknown; never read
+their bodies into another destination. Listing failure means incomplete inventory, not an empty inventory.
+
+Deletion is scoped to verified owned objects, not an account, bucket, or folder. “Remote deletion confirmed” means
+every inventoried owned object was removed and absence verified at the origin; it does not mean storage versions,
+provider backups, caches, exported/downloaded copies, or credentials held by other devices were erased. “Content
+withdrawal confirmed” additionally requires the supported signed terminal marker/public withdrawal to be committed
+and independently read back. “Device-only erase” means only that device's local records and keys were verified
+erased. Other devices retaining write credentials can publish again: a terminal marker or empty index is not a
+permanent fence. Completion must therefore remain qualified unless all old writers are known to be quiesced and
+their storage credentials revoked, or the backend provides an approved server-enforced fence. Keep retry state and
+credentials until remote cleanup is verified; report partial/pending, unreachable, read-only, unknown leftovers, and
+unrevoked writers distinctly. Never imply that downloaded copies can be recalled.
+
+Public plaintext GeoJSON is a separate surface from authenticated index discovery. Its hash in a signed index
+protects only clients that fetch and verify it; direct anonymous URLs and uMap do not. Enable create/update/remove
+of direct raw links only where publication and withdrawal are ordered by a server-enforced conditional operation
+that fences stale writers. Emulated conditional writes do not meet that guarantee: withhold raw-link creation and
+updates there, and offer an explicit manual export/publication action with no safety claim. Withdrawal states are
+“pending”, “confirmed at origin”, and “copies may remain”; deleting a changed file before committing the index is
+not a withdrawal protocol. A legacy fixed-path link may need manual origin-side removal and credential revocation;
+do not claim it is withdrawn based solely on a local result.
+
+#### Backup contract proposal (new, separately reviewed format required)
+
+The recovery phrase recreates identity keys; it does not recover local collection bytes. The existing encrypted
+transfer blob is short-lived device transfer, not a durable backup. Propose a separately versioned, authenticated
+encrypted archive design and independent crypto review before implementation; format v4 and its vectors remain frozen.
+Do not compose primitives in app code or treat a plain GeoJSON/photo ZIP as a backup.
+
+The archive is an offline, user-owned snapshot bound to the exporting identity. It contains the user's own places,
+zones, tags, comments/translations and visibility, lists, memberships, tombstones/history needed for faithful restore,
+and original personal-photo bytes only when those bytes are actually available to the app. The authenticated manifest
+records format version, owner identity, creation time, counts, and each included/missing media item. It excludes
+friends' caches/content, OSM/provider caches, device signing keys, storage credentials, temporary plaintext, and
+browser/device secrets. Missing photo bytes are reported per item and never represented as backed up.
+
+The archive must use a user-held recovery secret distinct from storage credentials, with a reviewed KDF and
+authenticated-encryption construction, unique random salt/nonce, domain-separated authenticated metadata binding
+the owner, version, and manifest. Password/phrase handling, KDF bounds, nonce rules, canonical encoding, and
+interoperability vectors require the separate design/review; no algorithm or key format is approved here.
+Set pre-allocation limits in the format: 1 GiB total encrypted archive, 512 MiB expanded payload, 100,000 records,
+10,000 media entries, and 16 MiB per media entry. Reject unknown critical versions, duplicate/path-traversal names,
+length mismatches, and excess limits before extraction. Limits are proposed and require maintainer approval.
+
+Restore works offline and never publishes automatically. Authenticate and validate owner, version, manifest,
+counts, all bounded entries, and media before staging. Stage a separate database/fileset, verify integrity and
+record counts, then require explicit confirmation to replace an existing collection; commit via recoverable atomic
+switch. Keep the prior collection and archive untouched on any failure/interruption. Restore creates fresh device
+credentials through the existing identity/device flow; it does not copy device keys or storage credentials.
+Plaintext interchange export remains a distinct, explicitly labeled action and is not an authenticated backup.
+
+Crypto API mapping: v4 exports such as `sealPack`/`openPack`, `sealVault`/`openVault`, `sealSharingKey`/`openSharingKey`,
+`encodeKeyExport`, and `encryptForTransfer`/`decryptTransfer` each have distinct documented purpose and framing;
+none is an approved general archive API. In particular, transfer expiry/single-use properties make it unsuitable
+for backup. Request a new versioned design and reviewed crypto-package exports for the archive rather than repurposing
+any of these exports.
+
+#### Initial channel, transport, capacity, and sharing proposals
+
+Initial stable scope: native apps plus an anonymous viewer-only stable web build. Keep writable web explicitly beta
+and separate in origin/build/update path until a separately approved local confidentiality design, durable
+single-writer store, and verified opt-in migration exist. Never deploy viewer-only stable over a populated beta
+origin without tested unlock/export/migration access. Viewer fetches only a bounded public file, without credentials,
+referrer, service-worker caching, identity, or local personal DB. Production authenticated writes, private content,
+and credentials require HTTPS with valid certificate and no downgrade or cross-origin credential forwarding;
+reject insecure persisted endpoints at use/request/redirect boundaries while retaining them for correction.
+Anonymous public reads are not authenticated-write permission. These are scope proposals, not implementation evidence.
+
+Proposed supported capacity envelope for initial qualification: 10,000 own places, 200 followed people, 50,000 cached
+friend places, 500 lists, 1,000 zones, and 2 GiB of own encrypted storage. Enforce existing sync read budgets (index
+4 MiB, pack 8 MiB, own file 96 MiB, friend 32 MiB, pass 128 MiB; photo 1.5 MiB, thumbnail 128 KiB; followed-list
+pack 1 MiB/read 8 MiB/preview 4 MiB). These are protocol/application ceilings, not a measured device guarantee.
+Input/backup limits must be named and bounded before allocation; use T-408/T-409 implementation and evidence before
+claiming supported capacities. Over-limit and unsupported-streaming behavior is a clear no-op/error, not unbounded
+fallback. Fallback wording: “This storage cannot safely perform this operation. Nothing was confirmed changed.
+Export or use a supported storage, then retry.” Never suggest waiting or retrying alone makes unsafe publication safe.
+
+Retain friends-by-default for new saves, including absent legacy preference; allow a private-by-default preference.
+Explicit per-save choice and explicit import visibility metadata take precedence. Do not silently rewrite existing
+saves. Before enabling sharing for an existing account, explain that its existing friends-visible items remain so
+until the user changes them. This preserves the current product decision.
+
+| Contract area | Proposed decision | Approval/evidence still required |
+|---|---|---|
+| Stable channels | Native + viewer-only web; writable web stays beta | Maintainer channel choice; independent review of beta migration/confidentiality |
+| Ownership/deletion/publication | Dedicated namespace for new writers; conservative verified inventory; no safety claim for emulated CAS; terminal cleanup qualified around other writers | Independent security review; adapter capability evidence |
+| Backup | New versioned archive format/design; existing crypto APIs are not generic backup primitives | Maintainer approves limits/scope; independent crypto review and versioned format approval |
+| HTTPS and capacities | HTTPS for authenticated/private operations; stated caps are proposed ceilings | Maintainer approves capacity envelope; T-409/device validation |
+| Sharing default | Friends by default; private preference available; no silent rewrite | Maintainer confirms product wording |
+
 ### Invitation link and return link
 
 1. I send a friend an invitation link, through any messaging app or as a QR code. It is short (about 150 characters) and contains only what cannot be fetched: my public key, the read address of my content, a temporary invitation secret (valid for 7 days) that lets the invitee immediately see what I share with my friends, while waiting for me to accept their return link (its access is removed upon acceptance or expiry), and the expiry. Everything else (my sharing certificate, signed by the master key, which certifies the read address, and the list of devices declared lost) is read from my signed index at that address. Before the link is shared, my device publishes an index that lists the invitation (a hash of it, see Data model): this listing, signed by a device that the master key has not revoked, is what proves the link comes from me. The device that creates an invitation also signs its record in the recovery vault, with its own device certificate, so that my other devices list only invitations really created by one of my devices that is not declared lost; an invitation lasts at most 7 days. Inviting a friend or answering an invitation never requires the 12 words. Inviting requires a storage: without one, there is no index to vouch for the link, so the app offers the storage wizard first.
