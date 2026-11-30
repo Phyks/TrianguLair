@@ -14,6 +14,7 @@ import { baseMapFr } from './baseMap.fr';
 import { viewerFr } from './viewer.fr';
 import { translationFr } from './translation.fr';
 import { searchFr } from './search.fr';
+import { mapBenchmarkFr } from './mapBenchmark.fr';
 
 /** Français. */
 export const fr: Messages = {
@@ -40,6 +41,7 @@ export const fr: Messages = {
   ...viewerFr,
   ...translationFr,
   ...searchFr,
+  ...mapBenchmarkFr,
 
   'common.back': 'Retour',
   'common.cancel': 'Annuler',

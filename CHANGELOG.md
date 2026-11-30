@@ -9,9 +9,10 @@ All notable changes to TrianguLair are listed here. The format follows
 
 ### Added
 
-- A deterministic, synthetic native-map capacity workload and device measurement
-  protocol. Physical Android/iPhone measurements remain pending; host timings are
-  not represented as device results.
+- An opt-in disposable native-map benchmark route with a deterministic full
+  workload, isolated small control, filter/cluster actions, trace replay, and
+  machine-readable result records. Physical Android/iPhone measurements remain
+  pending; host timings are not represented as device results.
 
 ## [0.9.0-beta.17] - 2026-11-30
 
