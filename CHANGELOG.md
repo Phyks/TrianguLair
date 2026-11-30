@@ -9,8 +9,9 @@ All notable changes to TrianguLair are listed here. The format follows
 
 ### Fixed
 
-- Bound import picker reads, actual streamed archive expansion, JSON/XML depth and cumulative records to approved
-  safety budgets. ZIP processing selects only needed members and images; unsupported runtimes/codecs fail closed.
+- Bound import picker reads, actual streamed archive expansion, total declared ZIP expansion, JSON/XML depth and
+  cumulative records to approved safety budgets. Picker streams cancel on user cancellation or screen unmount; ZIP
+  processing selects only needed members and images, and unsupported runtimes/codecs fail closed.
 
 ### Documentation
 

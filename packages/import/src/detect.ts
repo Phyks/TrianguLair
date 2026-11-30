@@ -112,8 +112,12 @@ export function readImportFile(file: ImportFile, limits: ImportLimits = IMPORT_L
   }
 }
 
-function parsed(result: ParseResult, limits: ImportLimits = IMPORT_LIMITS): ReadOutcome {
+function enforceParseResultRecords(result: ParseResult, limits: ImportLimits): void {
   enforceImportLimit('records', result.places.length + result.tags.length + (result.extras?.lists.length ?? 0) + (result.extras?.tagMappings.length ?? 0), limits);
+}
+
+function parsed(result: ParseResult, limits: ImportLimits = IMPORT_LIMITS): ReadOutcome {
+  enforceParseResultRecords(result, limits);
   return { kind: 'parsed', result };
 }
 
@@ -121,6 +125,6 @@ function parsed(result: ParseResult, limits: ImportLimits = IMPORT_LIMITS): Read
 export function readCsvWithMapping(table: CsvTable, mapping: ColumnMapping, fileTag?: string, limits: ImportLimits = IMPORT_LIMITS): ParseResult {
   enforceImportLimit('records', table.rows.length, limits);
   const result = parseCsvWithMapping(table, mapping, fileTag ? { listTag: fileTag } : {});
-  enforceImportLimit('records', result.places.length, limits);
+  enforceParseResultRecords(result, limits);
   return result;
 }

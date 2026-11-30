@@ -5,10 +5,11 @@
  */
 import type { ImportFile } from '@triangulair/import';
 import { IMPORT_LIMITS, ImportLimitError, ImportUnsupportedError } from '@triangulair/import';
+import { abortError, readBoundedStream } from './readBoundedStream';
 
 export const IMPORT_ACCEPT = '.json,.geojson,.umap,.kml,.kmz,.zip,.csv,.tsv,.txt,application/json,application/geo+json,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/zip,application/x-zip-compressed,text/csv';
 
-export function pickImportFile(): Promise<ImportFile | null> {
+export function pickImportFile(signal?: AbortSignal): Promise<ImportFile | null> {
   return new Promise((resolve, reject) => {
     const input = document.createElement('input');
     input.type = 'file';
@@ -16,13 +17,21 @@ export function pickImportFile(): Promise<ImportFile | null> {
     input.style.display = 'none';
     input.setAttribute('data-testid', 'import-file-input');
     let settled = false;
+    const abort = () => {
+      if (settled) return;
+      settled = true;
+      input.remove();
+      reject(abortError());
+    };
     const done = (v: ImportFile | null) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener('abort', abort);
       input.remove();
       resolve(v);
     };
     input.addEventListener('change', () => {
+      if (signal?.aborted) return abort();
       const f = input.files?.[0];
       if (!f) return done(null);
       if (!Number.isSafeInteger(f.size)) {
@@ -44,37 +53,23 @@ export function pickImportFile(): Promise<ImportFile | null> {
         return;
       }
       Promise.resolve().then(async () => {
-        // Stream incrementally; do not trust the File metadata as the only bound.
-        const reader = f.stream().getReader();
-        let total = 0;
-        const bytes = new Uint8Array(f.size);
-        try {
-          while (true) {
-            const part = await reader.read();
-            if (part.done) break;
-            total += part.value.byteLength;
-            if (total > IMPORT_LIMITS.inputBytes) throw new ImportLimitError('inputBytes', IMPORT_LIMITS.inputBytes);
-            if (total > bytes.byteLength) throw new ImportUnsupportedError('The selected file changed while being read. Nothing was imported.');
-            bytes.set(part.value, total - part.value.byteLength);
-          }
-          if (total !== f.size) throw new ImportUnsupportedError('This file changed while being read. Nothing was imported.');
-          done({ name: f.name, bytes });
-        } catch (e) {
-          await reader.cancel().catch(() => undefined);
-          settled = true;
-          input.remove();
-          reject(e instanceof ImportLimitError || e instanceof ImportUnsupportedError ? e : new ImportUnsupportedError());
-        } finally {
-          reader.releaseLock();
-        }
+        const bytes = await readBoundedStream(f.stream(), f.size, signal);
+        done({ name: f.name, bytes });
       })
         .catch((e: unknown) => {
+          if (settled) return;
           settled = true;
+          signal?.removeEventListener('abort', abort);
           input.remove();
-          reject(e);
+          reject(e instanceof ImportLimitError || e instanceof ImportUnsupportedError || (e instanceof Error && e.name === 'AbortError') ? e : new ImportUnsupportedError());
         });
     });
-    input.addEventListener('cancel', () => done(null));
+    input.addEventListener('cancel', () => {
+      signal?.removeEventListener('abort', abort);
+      done(null);
+    });
+    if (signal?.aborted) return abort();
+    signal?.addEventListener('abort', abort, { once: true });
     document.body.appendChild(input);
     input.click();
   });

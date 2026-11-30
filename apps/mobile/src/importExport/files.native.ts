@@ -9,11 +9,13 @@ import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import type { ImportFile } from '@triangulair/import';
 import { IMPORT_LIMITS, ImportLimitError, ImportUnsupportedError } from '@triangulair/import';
+import { abortError, readBoundedStream } from './readBoundedStream';
 
-export async function pickImportFile(): Promise<ImportFile | null> {
+export async function pickImportFile(signal?: AbortSignal): Promise<ImportFile | null> {
   // Any type: the formats are told apart by content (a Mapstr or TrianguLair ZIP, KMZ, CSV, GeoJSON…);
   // pickers often give a .geojson or .kmz a generic type, so a type list would grey them out.
   const r = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: false, multiple: false });
+  if (signal?.aborted) throw abortError();
   if (r.canceled || !r.assets?.[0]) return null;
   const asset = r.assets[0];
   if (typeof asset.size !== 'number' || !Number.isFinite(asset.size)) {
@@ -32,33 +34,10 @@ export async function pickImportFile(): Promise<ImportFile | null> {
   if (typeof source.stream !== 'function') {
     throw new ImportUnsupportedError('This native runtime cannot safely stream the selected file. Nothing was imported.');
   }
-  let reader: ReadableStreamDefaultReader<Uint8Array>;
-  try {
-    reader = source.stream().getReader();
-  } catch {
+  if (typeof source.stream !== 'function') {
     throw new ImportUnsupportedError('This native runtime cannot safely stream the selected file. Nothing was imported.');
   }
-  try {
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    while (true) {
-      const part = await reader.read();
-      if (part.done) break;
-      if (part.value.byteLength === 0 || part.value.byteLength > size - offset) {
-        throw new ImportUnsupportedError('This file changed while being read. Nothing was imported.');
-      }
-      bytes.set(part.value, offset);
-      offset += part.value.byteLength;
-    }
-    if (offset !== size) throw new ImportUnsupportedError('This file changed while being read. Nothing was imported.');
-    return { name: asset.name, bytes };
-  } catch (e) {
-    await reader.cancel().catch(() => undefined);
-    if (e instanceof ImportLimitError || e instanceof ImportUnsupportedError) throw e;
-    throw new ImportUnsupportedError();
-  } finally {
-    reader.releaseLock();
-  }
+  return { name: asset.name, bytes: await readBoundedStream(source.stream(), size, signal) };
 }
 
 /**

@@ -148,6 +148,7 @@ export function validateJsonText(text: string, limits: ImportLimits = IMPORT_LIM
 export function inspectZip(bytes: Uint8Array, limits: ImportLimits = IMPORT_LIMITS): { name: string; size: number }[] {
   const entries: { name: string; size: number }[] = [];
   const names = new Set<string>();
+  let declaredExpanded = 0;
   // Returning false makes fflate skip decompression. Metadata is checked before
   // any selected member can be allocated by the subsequent extraction pass.
   unzipSync(bytes, { filter: (entry) => {
@@ -155,6 +156,8 @@ export function inspectZip(bytes: Uint8Array, limits: ImportLimits = IMPORT_LIMI
     if (!Number.isSafeInteger(entry.originalSize) || entry.originalSize < 0) throw new ImportUnsupportedError('Archive entry size is unavailable. Nothing was imported.');
     if (names.has(entry.name)) throw new ImportUnsupportedError('Archive contains ambiguous duplicate file names. Nothing was imported.');
     names.add(entry.name);
+    declaredExpanded += entry.originalSize;
+    enforceImportLimit('expandedBytes', declaredExpanded, limits);
     entries.push({ name: entry.name, size: entry.originalSize });
     return false;
   } });

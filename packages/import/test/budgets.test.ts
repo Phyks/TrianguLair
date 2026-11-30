@@ -41,6 +41,20 @@ describe('normal import budgets', () => {
     expect(() => parseXml('<a><b/></a>', 32, 1)).toThrow(ImportLimitError);
   });
 
+  it('checks XML depth for self-closing leaf nodes at the exact limit and one beyond', () => {
+    const text = '<kml><Document><Placemark/></Document></kml>';
+    expect(readImportFile({ name: 'places.kml', text }, { ...IMPORT_LIMITS, depth: 3 }).kind).toBe('parsed');
+    const over = readImportFile({ name: 'places.kml', text }, { ...IMPORT_LIMITS, depth: 2 });
+    expect(over).toMatchObject({ kind: 'error', code: 'limit' });
+  });
+
+  it('applies the same cumulative place/tag record budget to confirmed CSV mappings', () => {
+    const table = parseCsv('name,tags\nPlace,Food');
+    const mapping = { name: 0, tags: [1] };
+    expect(readCsvWithMapping(table, mapping, undefined, { ...IMPORT_LIMITS, records: 2 }).places).toHaveLength(1);
+    expect(() => readCsvWithMapping(table, mapping, undefined, { ...IMPORT_LIMITS, records: 1 })).toThrow(ImportLimitError);
+  });
+
   it('bounds actual selected-member extraction and ignores unselected members', () => {
     const zip = zipSync({ 'doc.kml': strToU8('<kml><Document/></kml>'), 'unused.dat': strToU8('this entry is deliberately not selected') });
     const limits = { ...IMPORT_LIMITS, entryBytes: 100, expandedBytes: 100 };
@@ -63,11 +77,18 @@ describe('normal import budgets', () => {
     expect(maxOutput).toBeLessThanOrEqual(ZIP_MAX_OUTPUT_OVERSHOOT_BYTES);
   });
 
-  it('shares the expanded budget across separate document and image extraction passes', () => {
+  it('accounts for document and image metadata together across separate extraction passes', () => {
     const zip = zipSync({ 'triangulair.geojson': strToU8('document'), 'photos/a.jpg': strToU8('photo-bytes') });
-    const archive = new BoundedZip(zip, { ...IMPORT_LIMITS, entryBytes: 20, expandedBytes: 17 });
+    const archive = new BoundedZip(zip, { ...IMPORT_LIMITS, entryBytes: 20, expandedBytes: 19 });
     expect(archive.extract(new Set(['triangulair.geojson']))['triangulair.geojson']).toBeTruthy();
-    expect(() => archive.extract(new Set(['photos/a.jpg']))).toThrow(ImportLimitError);
+    expect(archive.extract(new Set(['photos/a.jpg']))['photos/a.jpg']).toBeTruthy();
+    expect(() => new BoundedZip(zip, { ...IMPORT_LIMITS, entryBytes: 20, expandedBytes: 18 })).toThrow(ImportLimitError);
+  });
+
+  it('rejects cumulative declared archive expansion even when the oversized member is unselected', () => {
+    const zip = zipSync({ 'doc.kml': strToU8('doc'), 'unused.bin': strToU8('four') });
+    expect(() => extractZipSelected(zip, new Set(['doc.kml']), { ...IMPORT_LIMITS, expandedBytes: 6 })).toThrow(ImportLimitError);
+    expect(extractZipSelected(zip, new Set(['doc.kml']), { ...IMPORT_LIMITS, expandedBytes: 7 })['doc.kml']).toBeTruthy();
   });
 
   it('returns a typed refusal from the picked-file detector before producing a preview result', () => {

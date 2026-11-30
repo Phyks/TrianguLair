@@ -103,6 +103,8 @@ export function parseXml(input: string, maxDepth = 32, maxNodes = 1_000_000): Xm
         continue;
       }
       const el: XmlElement = { name: localName(m[1]!), attrs: {}, children: [], text: '' };
+      // Check depth before allocating/attaching the node, including self-closing leaves.
+      if (stack.length > maxDepth) throw new ImportLimitError('depth', maxDepth);
       if (++nodes > maxNodes) throw new ImportLimitError('xmlNodes', maxNodes);
       const attrRe = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
       const rest = body.slice(m[0].length);
@@ -114,7 +116,6 @@ export function parseXml(input: string, maxDepth = 32, maxNodes = 1_000_000): Xm
       top().children.push(el);
       if (!selfClosing) {
         stack.push(el);
-        if (stack.length - 1 > maxDepth) throw new ImportLimitError('depth', maxDepth);
       }
       i = j + 1;
     }
