@@ -75,6 +75,13 @@ describe('dependency release policy', () => {
     expect(validateAuditReport(good, null, null, 'SIGTERM')).toContain('process failed');
   });
 
+  it('rejects a missing dependency advisory even beside an identifiable advisory', () => {
+    const report = cleanReport();
+    report.vulnerabilities.pkg = vulnerable('pkg', [{ source: 42, title: 'known', severity: 'high', range: '*' }, 'missing']);
+    report.metadata.vulnerabilities.high = report.metadata.vulnerabilities.total = 1;
+    expect(validateAuditReport(report, 1, null, null)).toContain('invalid npm audit advisory');
+  });
+
   const cliCases: Array<[string, SyntheticAuditResult, number]> = [
     ['successful empty audit', processResult(), 0],
     ['spawn failure with empty output', { stdout: '', status: null, error: new Error('ENOENT'), signal: null }, 1],

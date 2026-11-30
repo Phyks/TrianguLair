@@ -22,9 +22,10 @@ export function validateAuditReport(report, status, error, signal) {
         typeof item.range !== 'string' || !Object.hasOwn(item, 'fixAvailable') || item.name !== name) {
       return 'invalid npm audit vulnerability entry';
     }
-    if (item.via.some((via) => typeof via !== 'string' &&
-        (!via || typeof via !== 'object' || !(typeof via.source === 'number' || typeof via.url === 'string') ||
-          typeof via.title !== 'string' || typeof via.severity !== 'string' || typeof via.range !== 'string'))) {
+    if (item.via.some((via) => typeof via === 'string'
+      ? !Object.hasOwn(report.vulnerabilities, via)
+      : !via || typeof via !== 'object' || !(typeof via.source === 'number' || typeof via.url === 'string') ||
+          typeof via.title !== 'string' || typeof via.severity !== 'string' || typeof via.range !== 'string')) {
       return 'invalid npm audit advisory entry';
     }
   }
