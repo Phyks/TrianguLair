@@ -4,6 +4,7 @@
  * (mobile browsers), otherwise downloaded.
  */
 import type { ImportFile } from '@triangulair/import';
+import { IMPORT_LIMITS, ImportLimitError } from '@triangulair/import';
 
 export const IMPORT_ACCEPT = '.json,.geojson,.umap,.kml,.kmz,.zip,.csv,.tsv,.txt,application/json,application/geo+json,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/zip,application/x-zip-compressed,text/csv';
 
@@ -24,6 +25,18 @@ export function pickImportFile(): Promise<ImportFile | null> {
     input.addEventListener('change', () => {
       const f = input.files?.[0];
       if (!f) return done(null);
+      if (!Number.isSafeInteger(f.size)) {
+        settled = true;
+        input.remove();
+        reject(new Error('This file picker cannot safely verify the file size. Nothing was imported.'));
+        return;
+      }
+      if (f.size > IMPORT_LIMITS.inputBytes) {
+        settled = true;
+        input.remove();
+        reject(new ImportLimitError('inputBytes', IMPORT_LIMITS.inputBytes));
+        return;
+      }
       f.arrayBuffer()
         .then((buf) => done({ name: f.name, bytes: new Uint8Array(buf) }))
         .catch((e: unknown) => {

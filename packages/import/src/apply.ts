@@ -27,6 +27,7 @@ import {
 import type { ImportedPhoto, ImportedPlace, RemotePhoto, SourceFormat } from './model.ts';
 import { sameAddressLine } from './util.ts';
 import { targetPlaceId, type ImportPlan, type PlanItem } from './plan.ts';
+import { enforceImportLimit } from './budgets.ts';
 
 export interface ApplyOptions {
   /** Saves per change (default 200). */
@@ -262,6 +263,8 @@ function remapFilter(f: ListFilter, tagIds: Map<string, string>): ListFilter {
 }
 
 export async function applyImport(store: DataStore, plan: ImportPlan, opts: ApplyOptions = {}): Promise<ImportReport> {
+  // Validate the complete plan before opening any write transaction/batch.
+  enforceImportLimit('records', plan.items.length);
   const batchSize = Math.max(1, opts.batchSize ?? 200);
   const yieldFn = opts.yieldFn ?? defaultYield;
   const now = opts.now ?? Date.now;

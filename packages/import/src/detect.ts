@@ -14,6 +14,7 @@ import { isMapstrCsv, isMapstrGeoJson, isMapstrZip, parseMapstr, parseMapstrZip 
 import { isPinDropJson, looksLikePinDropText, parsePinDrop } from './formats/pindrop.ts';
 import type { ImportFile, ParseResult } from './model.ts';
 import { baseName, bytesToText } from './util.ts';
+import { checkImportInput, enforceImportLimit, ImportLimitError } from './budgets.ts';
 
 export type ReadOutcome =
   | { kind: 'parsed'; result: ParseResult }
@@ -35,6 +36,7 @@ export function readImportFile(file: ImportFile): ReadOutcome {
   const name = file.name ?? '';
   const ext = (/\.([a-z0-9]+)$/i.exec(name)?.[1] ?? '').toLowerCase();
   try {
+    checkImportInput(file);
     if (isZip(file.bytes) || ext === 'kmz' || ext === 'zip') {
       if (!file.bytes) return { kind: 'error', code: 'unreadable' };
       // My own export with photos, a Mapstr export, or a KMZ.
@@ -68,33 +70,43 @@ export function readImportFile(file: ImportFile): ReadOutcome {
       }
       if (isTriangulairExport(json)) {
         try {
-          return { kind: 'parsed', result: parseTriangulairExport(json) };
+          const result = parseTriangulairExport(json);
+          enforceImportLimit('records', result.places.length);
+          return { kind: 'parsed', result };
         } catch (e) {
           return { kind: 'error', code: 'too-new', detail: e instanceof Error ? e.message : String(e) };
         }
       }
-      if (isGoogleSavedPlaces(json)) return { kind: 'parsed', result: parseGoogleSavedPlaces(json) };
-      if (isGoogleLabeledPlaces(json, name)) return { kind: 'parsed', result: parseGoogleLabeledPlaces(json) };
-      if (isMapstrGeoJson(json)) return { kind: 'parsed', result: parseMapstr({ geojson: text }) };
-      if (isPinDropJson(json)) return { kind: 'parsed', result: parsePinDrop(json) };
+      if (isGoogleSavedPlaces(json)) return parsed(parseGoogleSavedPlaces(json));
+      if (isGoogleLabeledPlaces(json, name)) return parsed(parseGoogleLabeledPlaces(json));
+      if (isMapstrGeoJson(json)) return parsed(parseMapstr({ geojson: text }));
+      if (isPinDropJson(json)) return parsed(parsePinDrop(json));
       const r = parseGenericGeoJson(json);
       if (r.places.length === 0 && !(json as { type?: string }).type) return { kind: 'error', code: 'unknown-format' };
-      return { kind: 'parsed', result: r };
+      enforceImportLimit('records', r.places.length);
+      return parsed(r);
     }
     if (head.startsWith('<')) {
       if (!looksLikeKml(head)) return { kind: 'error', code: 'unknown-format', detail: 'xml' };
-      return { kind: 'parsed', result: parseKml(text) };
+      return parsed(parseKml(text));
     }
     // Anything else is read as CSV / TSV.
     const table = parseCsv(text);
+    enforceImportLimit('records', table.rows.length);
     if (table.headers.length < 2 || table.rows.length === 0) return { kind: 'error', code: table.headers.length < 2 ? 'unknown-format' : 'empty' };
-    if (isGoogleSavedCsv(table)) return { kind: 'parsed', result: parseGoogleSavedCsv(table, name) };
-    if (isMapstrCsv(table)) return { kind: 'parsed', result: parseMapstr({ csv: text }) };
+    if (isGoogleSavedCsv(table)) return parsed(parseGoogleSavedCsv(table, name));
+    if (isMapstrCsv(table)) return parsed(parseMapstr({ csv: text }));
     const { mapping, unmapped } = guessMapping(table);
     return { kind: 'needsMapping', table, mapping, unmapped, fileName: baseName(name) };
   } catch (e) {
+    if (e instanceof ImportLimitError) return { kind: 'error', code: 'unreadable', detail: e.message };
     return { kind: 'error', code: 'unreadable', detail: e instanceof Error ? e.message : String(e) };
   }
+}
+
+function parsed(result: ParseResult): ReadOutcome {
+  enforceImportLimit('records', result.places.length);
+  return { kind: 'parsed', result };
 }
 
 /** Generic CSV once the mapping is confirmed; `fileTag` adds the file name as a tag (optional). */

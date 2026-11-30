@@ -47,6 +47,7 @@ import { strFromU8, unzipSync } from 'fflate';
 import { parseCsv, stripBom, type CsvTable } from '../csv.ts';
 import type { ImportedPlace, ParseResult, ParseWarning, SourceTag } from '../model.ts';
 import { normalizeColor, normalizeRatings, str, uniq, validLatLon } from '../util.ts';
+import { inspectZip } from '../budgets.ts';
 
 export const MAPSTR_CSV_HEADER = ['date', 'name', 'address', 'icon', 'userComment', 'rating', 'tags', 'photos'] as const;
 
@@ -177,18 +178,11 @@ const entryKind = (name: string): 'csv' | 'geojson' | null => {
 
 /** A ZIP holding `mapstr.csv` or `mapstr.geojson` (at any depth; macOS junk ignored). */
 export function isMapstrZip(bytes: Uint8Array): boolean {
-  let found = false;
   try {
-    unzipSync(bytes, {
-      filter: (f) => {
-        if (entryKind(f.name)) found = true;
-        return false;
-      },
-    });
+    return inspectZip(bytes).some((f) => entryKind(f.name) !== null);
   } catch {
     return false;
   }
-  return found;
 }
 
 // ------------------------------------------------------------------ reading
@@ -392,6 +386,7 @@ export function parseMapstr(files: MapstrFiles): ParseResult {
 
 /** The Mapstr ZIP: `mapstr.csv` and/or `mapstr.geojson`, macOS junk ignored. */
 export function parseMapstrZip(bytes: Uint8Array): ParseResult {
+  inspectZip(bytes);
   const entries = unzipSync(bytes, { filter: (f) => entryKind(f.name) !== null && f.originalSize <= MAX_ENTRY });
   const files: MapstrFiles = {};
   // The shallowest entry wins if a ZIP holds two copies.

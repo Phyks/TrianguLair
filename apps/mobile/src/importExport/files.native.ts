@@ -8,6 +8,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import type { ImportFile } from '@triangulair/import';
+import { IMPORT_LIMITS, ImportLimitError } from '@triangulair/import';
 
 export async function pickImportFile(): Promise<ImportFile | null> {
   // Any type: the formats are told apart by content (a Mapstr or TrianguLair ZIP, KMZ, CSV, GeoJSON…);
@@ -15,7 +16,16 @@ export async function pickImportFile(): Promise<ImportFile | null> {
   const r = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true, multiple: false });
   if (r.canceled || !r.assets?.[0]) return null;
   const asset = r.assets[0];
-  const bytes = await new File(asset.uri).bytes();
+  if (typeof asset.size !== 'number' || !Number.isFinite(asset.size)) {
+    throw new Error('This file picker cannot safely verify the file size. Nothing was imported.');
+  }
+  if (asset.size > IMPORT_LIMITS.inputBytes) throw new ImportLimitError('inputBytes', IMPORT_LIMITS.inputBytes);
+  const source = new File(asset.uri);
+  if (typeof source.size !== 'number' || source.size !== asset.size) {
+    throw new Error('This file picker cannot safely verify the file size. Nothing was imported.');
+  }
+  const bytes = await source.bytes();
+  if (bytes.byteLength > IMPORT_LIMITS.inputBytes) throw new ImportLimitError('inputBytes', IMPORT_LIMITS.inputBytes);
   return { name: asset.name, bytes };
 }
 

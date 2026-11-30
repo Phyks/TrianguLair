@@ -17,6 +17,7 @@ import { parseGoogleMapsUrl } from '../google.ts';
 import { bytesToText, kmlColor, normalizeColor, parseDate, parseStatus, splitTags, str, stripHtml, uniq, validLatLon } from '../util.ts';
 import { allText, child, childText, children, descendants, parseXml, type XmlElement } from '../xml.ts';
 import { locate, pick } from './geojson.ts';
+import { enforceImportLimit, inspectZip } from '../budgets.ts';
 
 const ORGANIC_COLORS: Record<string, string> = {
   red: '#E51B23',
@@ -148,6 +149,14 @@ export interface KmlOptions {
 }
 
 export function parseKml(text: string, opts: KmlOptions = {}): ParseResult {
+  let utf8Bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    utf8Bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : c >= 0xd800 && c <= 0xdbff ? 4 : c >= 0xdc00 && c <= 0xdfff ? 0 : 3;
+    if (utf8Bytes > 64_000_000) throw new Error('KML exceeds the supported input safety limit.');
+  }
+  enforceImportLimit('inputBytes', utf8Bytes);
+  if (maxXmlDepth(text) > 32) throw new Error('KML nesting exceeds the supported safety limit.');
   const root = parseXml(text);
   const warnings: ParseWarning[] = [];
   const places: ImportedPlace[] = [];
@@ -215,16 +224,28 @@ export function parseKml(text: string, opts: KmlOptions = {}): ParseResult {
   };
 
   visit(doc, undefined);
+  enforceImportLimit('records', n);
   if (places.length === 0) warnings.push({ code: 'empty' });
   return { format: opts.format ?? 'kml', places, tags: [...tagDefs.values()], warnings };
 }
 
+function maxXmlDepth(text: string): number {
+  let depth = 0, max = 0;
+  for (const m of text.matchAll(/<\s*(\/?)\s*[^!?][^>]*?>/g)) {
+    const token = m[0]!;
+    if (m[1]) depth = Math.max(0, depth - 1);
+    else if (!/\/\s*>$/.test(token)) max = Math.max(max, ++depth);
+    if (max > 32) return max;
+  }
+  return max;
+}
+
 /** The main KML of a KMZ: `doc.kml` at the root, else the first `.kml` entry. */
 export function kmlFromKmz(bytes: Uint8Array): string {
-  const files = unzipSync(bytes, { filter: (f) => /\.kml$/i.test(f.name) });
-  const names = Object.keys(files);
+  const names = inspectZip(bytes).map((e) => e.name).filter((n) => /\.kml$/i.test(n));
   const main = names.find((n) => n.toLowerCase() === 'doc.kml') ?? names.sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))[0];
   if (!main) throw new Error('This KMZ file holds no KML document.');
+  const files = unzipSync(bytes, { filter: (f) => f.name === main });
   return bytesToText(files[main]!);
 }
 

@@ -7,6 +7,11 @@ All notable changes to TrianguLair are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Bound import file selection, archive expansion, parser depth and record counts to the approved safety budgets.
+  ZIP member metadata is checked before extraction, and KMZ selection inflates only its chosen KML document.
+
 ### Documentation
 
 - Added the T-400 proposed production contracts for storage ownership/deletion/public publication, backup scope,

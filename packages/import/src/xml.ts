@@ -106,7 +106,10 @@ export function parseXml(input: string): XmlElement {
         el.attrs[localName(a[1]!)] = decodeEntities(a[2] ?? a[3] ?? a[4] ?? '');
       }
       top().children.push(el);
-      if (!selfClosing) stack.push(el);
+      if (!selfClosing) {
+        stack.push(el);
+        if (stack.length - 1 > 32) throw new Error('XML nesting exceeds the supported safety limit (32).');
+      }
       i = j + 1;
     }
   }

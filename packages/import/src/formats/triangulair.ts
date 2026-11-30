@@ -39,6 +39,7 @@ import {
 } from '@triangulair/data';
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
 import type { Feature, FeatureCollection } from 'geojson';
+import { enforceImportLimit, inspectZip } from '../budgets.ts';
 
 import type { ExportedList, ImportedPhoto, ImportedPlace, ParseResult, ParseWarning, SourceTag } from '../model.ts';
 import { locate } from './geojson.ts';
@@ -330,22 +331,16 @@ const VIS: readonly CommentVisibility[] = ['private', 'friends', 'public'];
 
 /** A ZIP archive holding a TrianguLair export document (else, a KMZ or another zip). */
 export function isTriangulairArchive(bytes: Uint8Array): boolean {
-  let found = false;
   try {
-    unzipSync(bytes, {
-      filter: (f) => {
-        if (f.name === ARCHIVE_DOCUMENT) found = true;
-        return false;
-      },
-    });
+    return inspectZip(bytes).some((f) => f.name === ARCHIVE_DOCUMENT);
   } catch {
     return false;
   }
-  return found;
 }
 
 /** Reads the archive made by `exportArchive`: the document, and the images its photos name. */
 export function parseTriangulairArchive(bytes: Uint8Array): ParseResult {
+  inspectZip(bytes);
   const files = unzipSync(bytes, {
     filter: (f) => (f.name === ARCHIVE_DOCUMENT && f.originalSize <= MAX_ARCHIVE_DOCUMENT) || (IMAGE_PATH.test(f.name) && f.originalSize <= MAX_ARCHIVE_IMAGE),
   });
@@ -353,6 +348,7 @@ export function parseTriangulairArchive(bytes: Uint8Array): ParseResult {
   if (!doc) throw new Error('not a TrianguLair export');
   const json: unknown = JSON.parse(strFromU8(doc));
   if (!isTriangulairExport(json)) throw new Error('not a TrianguLair export');
+  enforceImportLimit('records', (json as { features: unknown[] }).features.length);
   delete files[ARCHIVE_DOCUMENT];
   return parseTriangulairExport(json, { images: files });
 }
