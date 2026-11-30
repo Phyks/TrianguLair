@@ -12,6 +12,7 @@ export interface SecretStore {
   get(key: SecretKey): Promise<string | null>;
   set(key: SecretKey, value: string): Promise<void>;
   remove(key: SecretKey): Promise<void>;
+  dispose?(): Promise<void> | void;
 }
 
 /**

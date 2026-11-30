@@ -19,6 +19,7 @@ import { parseSyncKeys, serializeSyncKeys } from '../sync/keys';
 import { checkStoredIdentity, createIdentity, parseDeviceKeys, parseIdentityRecord, primaryFromPhrase, storedIdentityKind, type CreatedIdentity, type IdentityRecord } from './create';
 import { encodeRecoveryCopy, parseRecoveryCopy, sealRecoveryCopy } from './recovery';
 import { openSecretStore, type SecretStore } from './secretStore';
+import { registerBrowserWriterDrain } from '../data/browserWriterDrain';
 
 export interface Profile {
   name: string;
@@ -153,18 +154,29 @@ async function persist(store: SecretStore, created: CreatedIdentity): Promise<vo
 export function IdentityProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<IdentityState>({ kind: 'loading' });
   const [secrets, setSecrets] = useState<SecretStore | null>(null);
+  const secretsRef = useRef<SecretStore | null>(null);
+  secretsRef.current = secrets;
   const prepared = useRef<Promise<CreatedIdentity> | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
 
   useEffect(() => {
     let cancelled = false;
+    const openingStore = openSecretStore();
+    const unregisterDrain = registerBrowserWriterDrain(async () => {
+      const store = await openingStore.catch(() => null);
+      await store?.dispose?.();
+    });
     (async () => {
-      const store = await openSecretStore();
+      const store = await openingStore;
+      if (cancelled) { await store.dispose?.(); return; }
       await ready();
+      if (cancelled) { await store.dispose?.(); return; }
       let record = parseIdentityRecord(await store.get('identity'));
+      if (cancelled) { await store.dispose?.(); return; }
       // An identity move interrupted after it began (F-08): finish it.
       const pendingMove = decodePendingMove(await store.get('pending-move'));
+      if (cancelled) { await store.dispose?.(); return; }
       if (pendingMove && record?.owner === pendingMove.from) {
         await writeMovedIdentity(store, pendingMove);
         record = pendingMove.record;
@@ -184,7 +196,8 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
           record = created.record;
         }
       }
-      if (cancelled) return;
+      if (cancelled) { store.dispose?.(); return; }
+      secretsRef.current = store;
       setSecrets(store);
       if (!record) {
         setState({ kind: 'none', secretStore: store.kind });
@@ -196,6 +209,7 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
         store.get('primary-identity'),
         store.get('pending-phrase'),
       ]);
+      if (cancelled) { await store.dispose?.(); return; }
       if (storedIdentityKind(record, { deviceKeys, sharingKey }) === 'keys-missing' || !deviceKeys || !sharingKey) {
         // Spec "Error cases", key missing from the phone's vault: blocked before any write.
         console.warn('identity: the keys of this device are missing from the system vault');
@@ -218,6 +232,9 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
     });
     return () => {
       cancelled = true;
+      unregisterDrain();
+      secretsRef.current?.dispose?.();
+      secretsRef.current = null;
     };
   }, []);
 

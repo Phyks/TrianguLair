@@ -84,6 +84,7 @@ export class SyncScheduler {
   private online = true;
   private pending = 0;
   private inFlight: Promise<void> | null = null;
+  private stopped = false;
   private again: SyncReason | null = null;
   private timer: unknown = null;
   private debounce: unknown = null;
@@ -103,6 +104,7 @@ export class SyncScheduler {
 
   /** The app was launched or came back to the foreground: sync now, then every `intervalMs` while in use. */
   appForeground(reason: 'launch' | 'foreground' = 'foreground'): Promise<void> {
+    if (this.stopped) return Promise.resolve();
     this.foreground = true;
     return this.trigger(reason);
   }
@@ -149,9 +151,14 @@ export class SyncScheduler {
     return this.trigger('retry', true);
   }
 
-  stop(): void {
+  stop(): Promise<void> {
+    this.stopped = true;
     this.foreground = false;
     this.clearTimers();
+    // Fence any follow-up pass queued while the current network pass was
+    // running, then let its caller drain before releasing the browser writer.
+    this.again = null;
+    return this.inFlight ?? Promise.resolve();
   }
 
   private clearTimers(): void {
@@ -182,6 +189,7 @@ export class SyncScheduler {
   }
 
   private trigger(reason: SyncReason, manual = false): Promise<void> {
+    if (this.stopped) return Promise.resolve();
     if (this.status.state === 'wiped') return Promise.resolve();
     if (!this.online) {
       this.update({});

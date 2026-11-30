@@ -16,6 +16,7 @@ import type { DeviceCert, SharingCert, SharingKey } from '@triangulair/crypto';
 import { SqliteStateStore, type DeviceEntry } from '@triangulair/sync';
 
 import { onLocalEdit, useMaybeData } from '../data/DataProvider';
+import { registerBrowserWriterDrain } from '../data/browserWriterDrain';
 import { clearSettings } from '../data/deviceSettings';
 import { useIdentity } from '../identity/IdentityProvider';
 import { SECRET_KEYS } from '../identity/secretStore.types';
@@ -164,6 +165,10 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       },
     });
     ctl.current = c;
+    const unregisterDrain = registerBrowserWriterDrain(async () => {
+      await c.stop();
+      await dataRef.current?.flush();
+    });
     registerStorageMoveHooks(c);
     registerBlockedSource(() => c.blocked());
     // Network status before the first pass: the browser's events on web (read at once), expo-network on phones
@@ -184,6 +189,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     });
     return () => {
       alive = false;
+      unregisterDrain();
       sub.remove();
       offEdit();
       offClosures();
@@ -191,7 +197,6 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       registerStorageMoveHooks(null);
       registerBlockedSource(null);
       registerSyncPort(null);
-      c.stop();
       if (ctl.current === c) ctl.current = null;
     };
     // One controller per identity and database.

@@ -9,20 +9,29 @@ const DB_NAME = 'triangulair';
 const STORE = 'files';
 const KEY = 'main.sqlite';
 
-function openIdb(): Promise<IDBDatabase | null> {
-  return new Promise((resolve) => {
+export class WebPersistenceError extends Error {}
+
+function openIdb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
     try {
       const idb = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
-      if (!idb) return resolve(null);
+      if (!idb) return reject(new WebPersistenceError('IndexedDB is unavailable'));
       const req = idb.open(DB_NAME, 1);
+      let blocked = false;
       req.onupgradeneeded = () => {
         if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE);
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-      req.onblocked = () => resolve(null);
-    } catch {
-      resolve(null);
+      req.onsuccess = () => {
+        if (blocked) req.result.close();
+        else resolve(req.result);
+      };
+      req.onerror = () => reject(req.error ?? new WebPersistenceError('Could not open IndexedDB'));
+      req.onblocked = () => {
+        blocked = true;
+        reject(new WebPersistenceError('IndexedDB open is blocked by another connection'));
+      };
+    } catch (error) {
+      reject(error);
     }
   });
 }
@@ -34,13 +43,11 @@ export interface WebFileStore {
   save(bytes: Uint8Array): Promise<boolean>;
   /** Deletes the saved file (remote wipe). */
   remove(): Promise<void>;
+  close(): void;
 }
 
 export async function openWebFileStore(): Promise<WebFileStore> {
   const db = await openIdb();
-  if (!db) {
-    return { persistent: false, load: async () => null, save: async () => false, remove: async () => {} };
-  }
   const tx = <T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> =>
     new Promise((resolve, reject) => {
       try {
@@ -67,7 +74,10 @@ export async function openWebFileStore(): Promise<WebFileStore> {
     persistent: true,
     async load() {
       const v = await tx<unknown>('readonly', (s) => s.get(KEY));
-      return v instanceof Uint8Array ? v : v instanceof ArrayBuffer ? new Uint8Array(v) : null;
+      if (v === undefined) return null;
+      if (v instanceof Uint8Array) return v;
+      if (v instanceof ArrayBuffer) return new Uint8Array(v);
+      throw new WebPersistenceError('The saved database has an unsupported value type; it was not changed');
     },
     async save(bytes) {
       await tx('readwrite', (s) => s.put(bytes, KEY));
@@ -76,5 +86,6 @@ export async function openWebFileStore(): Promise<WebFileStore> {
     async remove() {
       await tx('readwrite', (s) => s.delete(KEY));
     },
+    close() { db.close(); },
   };
 }

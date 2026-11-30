@@ -88,11 +88,7 @@ export function startPwa(): void {
  * service worker takes over and the page reloads.
  */
 export async function applyUpdate(beforeReload?: () => Promise<void>): Promise<void> {
-  try {
-    await beforeReload?.();
-  } catch {
-    // Saving is best effort here: the database is also saved after every edit.
-  }
+  await beforeReload?.();
   reloading = true;
   if (waiting) waiting.postMessage({ type: 'skip-waiting' });
   else window.location.reload();

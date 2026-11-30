@@ -15,6 +15,7 @@ import { DEMO_FRIEND, seedDemoData, seedExamples, seedStarterTags } from './demo
 import { EXAMPLES_WANTED_KEY, exampleOptions } from './examples';
 import { getSetting, setSetting } from './deviceSettings';
 import { openAppStore, type AppStore } from './openStore';
+import { registerBrowserWriterDrain } from './browserWriterDrain';
 
 export interface DataState {
   store: DataStore;
@@ -22,6 +23,7 @@ export interface DataState {
   /** Incremented after every change. */
   version: number;
   persistence: AppStore['persistence'];
+  durability: NonNullable<AppStore['durability']>;
   /** Is the local database encrypted (gap #7)? */
   encryption: AppStore['encryption'];
   /** Runs an edit and refreshes the screens. */
@@ -32,6 +34,8 @@ export interface DataState {
   erase: () => Promise<void>;
   /** Saves pending changes now (web: before the page reloads on a new version). */
   flush: () => Promise<void>;
+  retryDurability: () => Promise<void>;
+  exportSnapshot: () => Uint8Array;
 }
 
 /** Listeners of my own edits (the sync scheduler publishes them, debounced). */
@@ -49,7 +53,7 @@ function lastChunk(store: DataStore): number {
   }
 }
 
-type Status = { kind: 'loading' } | { kind: 'ready'; app: AppStore } | { kind: 'error'; error: unknown };
+type Status = { kind: 'loading' } | { kind: 'ready'; app: AppStore } | { kind: 'error'; error: unknown; retry: () => void };
 
 const DataContext = createContext<DataState | null>(null);
 const StatusContext = createContext<Status>({ kind: 'loading' });
@@ -57,6 +61,7 @@ const StatusContext = createContext<Status>({ kind: 'loading' });
 export function DataProvider({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   const [status, setStatus] = useState<Status>({ kind: 'loading' });
+  const [openAttempt, setOpenAttempt] = useState(0);
   const [version, setVersion] = useState(0);
   const tRef = useRef(t);
   tRef.current = t;
@@ -69,10 +74,21 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const hasSecrets = !!secrets;
   useEffect(() => {
     if (!meId || !hasSecrets) return;
+    setStatus({ kind: 'loading' });
     let cancelled = false;
-    openAppStore(meId, movedFrom(), secrets)
+    let opened: AppStore | null = null;
+    const opening = openAppStore(meId, movedFrom(), secrets);
+    const unregisterDrain = registerBrowserWriterDrain(async () => {
+      const app = opened ?? await opening.catch(() => null);
+      if (app?.dispose) await app.dispose();
+    });
+    opening
       .then((app) => {
-        if (cancelled) return;
+        opened = app;
+        if (cancelled) {
+          if (app.dispose) void app.dispose().catch((error: unknown) => console.error('Could not close cancelled browser database open', error));
+          return;
+        }
         // First launch: the starter tags only (beta feedback: no sample places in real users' data).
         // Test builds keep the former seed, which the end-to-end tests rely on.
         const firstLaunch = getSetting('demo-seeded') !== '1';
@@ -110,22 +126,29 @@ export function DataProvider({ children }: { children: ReactNode }) {
         purgeExpired(app.store);
         // The first launch's data is saved at once, not after the usual short delay: a page reloaded
         // or closed meanwhile kept "demo-seeded" but lost what it was set for (seen as an empty map).
-        if (firstLaunch) void app.flush();
+        if (firstLaunch) void app.flush().catch((error: unknown) => console.error('Could not persist first-launch data', error));
         setStatus({ kind: 'ready', app });
       })
       .catch((error: unknown) => {
         console.error('Could not open the local database', error);
-        if (!cancelled) setStatus({ kind: 'error', error });
+        if (!cancelled) setStatus({ kind: 'error', error, retry: () => setOpenAttempt((n) => n + 1) });
       });
     return () => {
       cancelled = true;
+      unregisterDrain();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [meId, hasSecrets]);
+  }, [meId, hasSecrets, openAttempt]);
 
   const app = status.kind === 'ready' ? status.app : null;
 
-  useEffect(() => () => app?.dispose?.(), [app]);
+  const [durability, setDurability] = useState<NonNullable<AppStore['durability']>>('clean');
+  useEffect(() => {
+    if (!app) { setDurability('clean'); return; }
+    const update = () => setDurability(app.durability ?? 'clean');
+    update();
+    return app.subscribeDurability?.(update);
+  }, [app]);
 
   // My name and photo, as my friends will see them (people row of "me").
   useEffect(() => {
@@ -154,8 +177,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
 
   const value = useMemo<DataState | null>(
-    () => (app ? { store: app.store, repo: app.store.repo, version, persistence: app.persistence, encryption: app.encryption, mutate, refresh, erase: () => app.erase(), flush: () => app.flush() } : null),
-    [app, version, mutate, refresh],
+    () => (app ? { store: app.store, repo: app.store.repo, version, persistence: app.persistence, durability, encryption: app.encryption, mutate, refresh, erase: () => app.erase(), flush: () => app.flush(), retryDurability: () => app.retryDurability?.() ?? app.flush(), exportSnapshot: () => app.exportSnapshot?.() ?? (() => { throw new Error('Database export is unavailable'); })() } : null),
+    [app, version, durability, mutate, refresh],
   );
 
   return (

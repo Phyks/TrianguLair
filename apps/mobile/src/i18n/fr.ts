@@ -64,8 +64,9 @@ export const fr: Messages = {
   'theme.dark': 'Sombre',
 
   'data.loading': 'Ouverture de vos lieux…',
-  'data.failed': 'Impossible d’ouvrir vos lieux sur cet appareil.',
+  'data.failed': 'Impossible d’ouvrir vos lieux enregistrés. Les données existantes du navigateur n’ont pas été remplacées. Ne les effacez pas ; réessayez ou demandez de l’aide.',
   'data.memoryOnly': 'Ce navigateur n’autorise pas le stockage : les modifications durent jusqu’à la fermeture de la page.',
+  'data.retry': 'Réessayer d’ouvrir les données enregistrées',
 
   'filters.title': 'Filtres',
   'filters.titleCount': 'Filtres ({count})',

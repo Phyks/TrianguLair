@@ -972,8 +972,8 @@ export class SyncController implements StorageMoveHooks {
     this.scheduler.setOnline(online);
   }
 
-  stop(): void {
-    this.scheduler.stop();
+  stop(): Promise<void> {
+    return this.scheduler.stop();
   }
 
   // ------------------------------------------------------------------ contacts

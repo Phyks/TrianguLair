@@ -8,6 +8,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ContactsProvider } from '../contacts/ContactsProvider';
 import { PendingInvitation } from '../contacts/PendingInvitation';
 import { DataProvider } from '../data/DataProvider';
+import { drainBrowserWriters } from '../data/browserWriterDrain';
 import { ThemeProvider, useIsDark, useUiColors } from '../hooks/useUiColors';
 import { I18nProvider } from '../i18n';
 import { IdentityProvider } from '../identity/IdentityProvider';
@@ -18,6 +19,7 @@ import { AppStateProvider } from '../state/AppState';
 import { StorageProvider } from '../storage/StorageProvider';
 import { SyncProvider } from '../sync/SyncProvider';
 import { isViewerPath } from '../viewer/link';
+import { useI18n } from '../i18n';
 
 /**
  * The public page (`/v#…`, app/v.tsx) opened in a browser: read-only, for anyone. It gets the
@@ -50,6 +52,7 @@ function ThemedStack() {
  * Web Locks are deliberately required; a browser without them gets no writable session.
  */
 function BrowserWriterGate({ children }: { children: React.ReactNode }) {
+  const { t } = useI18n();
   const [owned, setOwned] = useState(Platform.OS !== 'web');
   const [unsupported, setUnsupported] = useState(false);
   useEffect(() => {
@@ -72,13 +75,15 @@ function BrowserWriterGate({ children }: { children: React.ReactNode }) {
     });
     return () => {
       active = false;
-      release();
       setOwned(false);
+      void drainBrowserWriters().then(release, (error: unknown) => {
+        console.error('Could not drain browser writers; retaining the origin lease', error);
+      });
     };
   }, []);
   if (Platform.OS === 'web' && !owned) {
     return <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 }}>
-      <Text>{unsupported ? 'This browser cannot safely open the writable app. Use a browser with Web Locks support.' : 'Another TrianguLair window is using this profile. Waiting for its write session to close…'}</Text>
+      <Text>{t(unsupported ? 'data.writerUnsupported' : 'data.writerWaiting')}</Text>
     </View>;
   }
   return <>{children}</>;
