@@ -34,10 +34,10 @@ type Report = {
   provider: 'offline blank style; no provider requests';
   workload: WorkloadSize;
   trace: keyof typeof CAMERA_TRACES | null;
-  filterAction: 'repository text filter + map update';
-  clusterAction: 'cluster tap / expansionZoom + camera update';
-  filterMs: number | null;
-  expansionMs: number | null;
+  filterAction: 'Repository query + React commit + JS animation-frame callback';
+  clusterAction: 'JS elapsed until matching native onRegionDidChange callback';
+  filterJsMs: number | null;
+  clusterCameraEventJsMs: number | null;
   traceStepWallMs: number[];
   viewportPins: number;
 };
@@ -50,9 +50,11 @@ export default function MapBenchmarkNative() {
   const [traceName, setTraceName] = useState<keyof typeof CAMERA_TRACES>('clustered');
   const [filterText, setFilterText] = useState<string | null>(null);
   const [filterStart, setFilterStart] = useState<number | null>(null);
-  const [filterMs, setFilterMs] = useState<number | null>(null);
-  const [expansionMs, setExpansionMs] = useState<number | null>(null);
+  const [filterJsMs, setFilterJsMs] = useState<number | null>(null);
+  const [clusterCameraEventJsMs, setClusterCameraEventJsMs] = useState<number | null>(null);
   const [traceTransitions, setTraceTransitions] = useState<number[]>([]);
+  const [traceResult, setTraceResult] = useState<keyof typeof CAMERA_TRACES | null>(null);
+  const [isReplaying, setIsReplaying] = useState(false);
   const [camera, setCamera] = useState<CameraTarget | null>(null);
   const [bbox, setBbox] = useState(BBOX);
   const [viewport, setViewport] = useState({ width: 360, height: 720 });
@@ -62,9 +64,14 @@ export default function MapBenchmarkNative() {
   const [reportJson, setReportJson] = useState('');
   const storeRef = useRef<DataStore | null>(null);
   const expansionStartRef = useRef<number | null>(null);
+  const expansionTargetRef = useRef<{ lon: number; lat: number; zoom: number } | null>(null);
+  const traceRunRef = useRef(0);
+  const traceActiveRef = useRef(false);
   const random = useMemo(() => seededRandom(MAP_BENCHMARK_SEED), []);
 
   useEffect(() => () => {
+    traceRunRef.current++;
+    traceActiveRef.current = false;
     storeRef.current?.close();
     storeRef.current = null;
   }, []);
@@ -94,10 +101,16 @@ export default function MapBenchmarkNative() {
         storeRef.current = next;
         setSize(which);
         setFilterText(null);
-        setFilterMs(null);
-        setExpansionMs(null);
+        setFilterStart(null);
+        setFilterJsMs(null);
+        setClusterCameraEventJsMs(null);
         expansionStartRef.current = null;
+        expansionTargetRef.current = null;
+        traceRunRef.current++;
+        traceActiveRef.current = false;
+        setIsReplaying(false);
         setTraceTransitions([]);
+        setTraceResult(null);
         setBbox(BBOX);
         setCamera({ center: { lon: 2.35, lat: 48.86 }, zoom: 11, key: Date.now() });
         setMessage(`Seeded ${which}: ${JSON.stringify(counts)}. No network or persistent storage used.`);
@@ -141,11 +154,12 @@ export default function MapBenchmarkNative() {
   })), [clustered.clusters]);
 
   useEffect(() => {
-    if (filterStart === null || allPins.length === 0) return;
-    // End-to-end filter timing includes SQL selection and one committed React render.
+    if (filterStart === null) return;
+    // JS duration only: query + React commit + next animation-frame callback.
+    // This is not native presentation time or proof that the pixels were displayed.
     const raf = requestAnimationFrame(() => {
       const elapsed = performance.now() - filterStart;
-      setFilterMs(elapsed);
+      setFilterJsMs(elapsed);
       setFilterStart(null);
     });
     return () => cancelAnimationFrame(raf);
@@ -154,7 +168,7 @@ export default function MapBenchmarkNative() {
   const applyFilter = useCallback(() => {
     if (!store) return;
     const start = performance.now();
-    setFilterMs(null);
+    setFilterJsMs(null);
     setFilterStart(start);
     setFilterText((old) => old === null ? 'Synthetic cached' : null);
   }, [store]);
@@ -168,23 +182,43 @@ export default function MapBenchmarkNative() {
     const start = performance.now();
     const zoom = expansionZoom(cluster, camera?.zoom ?? 11, viewport);
     expansionStartRef.current = start;
+    expansionTargetRef.current = { lon: cluster.lon, lat: cluster.lat, zoom };
+    setClusterCameraEventJsMs(null);
     setCamera({ center: { lon: cluster.lon, lat: cluster.lat }, zoom, key: Date.now() });
   }, [camera?.zoom, clustered.clusters, viewport]);
 
   const replay = useCallback(async () => {
-    if (!store) return;
-    const trace = CAMERA_TRACES[traceName];
+    if (!store || traceActiveRef.current) return;
+    const runId = ++traceRunRef.current;
+    const runTrace = traceName;
+    const trace = CAMERA_TRACES[runTrace];
     const timings: number[] = [];
-    await replayCameraTrace(trace, TRANSITION_MS, (step) => {
-      timings.push(performance.now());
-      setCamera({ center: { lon: step.center[0], lat: step.center[1] }, zoom: step.zoom, key: Date.now() });
-    }, async (ms) => {
-      await sleep(ms);
-      const start = timings[timings.length - 1]!;
-      timings[timings.length - 1] = performance.now() - start;
-    });
-    setTraceTransitions(timings);
-    setMessage(`Replayed ${traceName} trace (${timings.length} fixed 1 s camera states).`);
+    traceActiveRef.current = true;
+    setIsReplaying(true);
+    setTraceResult(null);
+    setTraceTransitions([]);
+    expansionStartRef.current = null;
+    expansionTargetRef.current = null;
+    try {
+      await replayCameraTrace(trace, TRANSITION_MS, (step) => {
+        if (traceRunRef.current !== runId) return;
+        timings.push(performance.now());
+        setCamera({ center: { lon: step.center[0], lat: step.center[1] }, zoom: step.zoom, key: Date.now() });
+      }, async (ms) => {
+        await sleep(ms);
+        const start = timings[timings.length - 1];
+        if (start !== undefined) timings[timings.length - 1] = performance.now() - start;
+      });
+      if (traceRunRef.current !== runId) return;
+      setTraceTransitions(timings);
+      setTraceResult(runTrace);
+      setMessage(`Replayed ${runTrace} trace (${timings.length} fixed 1 s camera states).`);
+    } finally {
+      if (traceRunRef.current === runId) {
+        traceActiveRef.current = false;
+        setIsReplaying(false);
+      }
+    }
   }, [store, traceName]);
 
   const makeReport = useCallback(async () => {
@@ -202,11 +236,11 @@ export default function MapBenchmarkNative() {
       renderer: 'MapLibre Native',
       provider: 'offline blank style; no provider requests',
       workload: size,
-      trace: traceTransitions.length ? traceName : null,
-      filterAction: 'repository text filter + map update',
-      clusterAction: 'cluster tap / expansionZoom + camera update',
-      filterMs,
-      expansionMs,
+      trace: traceResult,
+      filterAction: 'Repository query + React commit + JS animation-frame callback',
+      clusterAction: 'JS elapsed until matching native onRegionDidChange callback',
+      filterJsMs,
+      clusterCameraEventJsMs,
       traceStepWallMs: traceTransitions,
       viewportPins: allPins.length,
     };
@@ -215,7 +249,7 @@ export default function MapBenchmarkNative() {
     await Clipboard.setStringAsync(json);
     setMessage('Machine-readable result copied to clipboard.');
     console.log(`TL_MAP_BENCHMARK_RESULT ${json}`);
-  }, [allPins.length, deviceModel, deviceRamGb, expansionMs, filterMs, random, size, traceName, traceTransitions]);
+  }, [allPins.length, clusterCameraEventJsMs, deviceModel, deviceRamGb, filterJsMs, random, size, traceResult, traceTransitions]);
 
   if (!enabled) return <View style={{ flex: 1, padding: 24 }}><Text>{t('benchmark.map.disabled')}</Text></View>;
   return (
@@ -232,10 +266,22 @@ export default function MapBenchmarkNative() {
           onRegionChange={(region) => {
             setBbox(region.bbox);
             const start = expansionStartRef.current;
-            if (start !== null) {
-              setExpansionMs(performance.now() - start);
+            const target = expansionTargetRef.current;
+            if (
+              start !== null &&
+              target !== null &&
+              Math.abs(region.center.lon - target.lon) < 0.0002 &&
+              Math.abs(region.center.lat - target.lat) < 0.0002 &&
+              Math.abs(region.zoom - target.zoom) < 0.25
+            ) {
+              setClusterCameraEventJsMs(performance.now() - start);
               expansionStartRef.current = null;
+              expansionTargetRef.current = null;
             }
+          }}
+          onUserMoveStart={() => {
+            expansionStartRef.current = null;
+            expansionTargetRef.current = null;
           }}
         />
       </View>
@@ -249,11 +295,11 @@ export default function MapBenchmarkNative() {
           <Action label={filterText ? t('benchmark.map.clearFilter') : t('benchmark.map.applyFilter')} onPress={applyFilter} />
           <Action label={t('benchmark.map.expandCluster')} onPress={() => expandCluster()} />
           <Action label={t('benchmark.map.trace', { trace: traceName })} onPress={() => setTraceName((v) => v === 'clustered' ? 'denseHighZoom' : 'clustered')} />
-          <Action label={t('benchmark.map.replay')} onPress={() => void replay()} />
+          <Action label={t('benchmark.map.replay')} onPress={() => void replay()} disabled={isReplaying} />
           <Action label={t('benchmark.map.copyResult')} onPress={() => void makeReport()} />
         </View>
         <Text selectable>
-          {`pins=${allPins.length} clusters=${clustered.clusters.length} filterMs=${filterMs?.toFixed(2) ?? '—'} expansionMs=${expansionMs?.toFixed(2) ?? '—'} traceScheduleMs=${traceTransitions.map((x) => x.toFixed(0)).join(',') || '—'}`}
+          {`pins=${allPins.length} clusters=${clustered.clusters.length} filterJsMs=${filterJsMs?.toFixed(2) ?? '—'} clusterCameraEventJsMs=${clusterCameraEventJsMs?.toFixed(2) ?? '—'} traceScheduleMs=${traceTransitions.map((x) => x.toFixed(0)).join(',') || '—'}`}
         </Text>
         {reportJson ? <Text selectable>{reportJson}</Text> : null}
       </ScrollView>
@@ -261,9 +307,9 @@ export default function MapBenchmarkNative() {
   );
 }
 
-function Action({ label, onPress }: { label: string; onPress: () => void }) {
+function Action({ label, onPress, disabled = false }: { label: string; onPress: () => void; disabled?: boolean }) {
   return (
-    <Pressable onPress={onPress} style={{ paddingHorizontal: 10, paddingVertical: 8, backgroundColor: '#DCE7F4', borderRadius: 6 }}>
+    <Pressable disabled={disabled} onPress={onPress} style={{ paddingHorizontal: 10, paddingVertical: 8, backgroundColor: disabled ? '#D1D5DB' : '#DCE7F4', borderRadius: 6 }}>
       <Text>{label}</Text>
     </Pressable>
   );
