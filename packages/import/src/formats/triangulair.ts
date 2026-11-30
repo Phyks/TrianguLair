@@ -37,9 +37,9 @@ import {
   type Sharing,
   type ZoneEdge,
 } from '@triangulair/data';
-import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
+import { strFromU8, strToU8, zipSync, type Zippable } from 'fflate';
 import type { Feature, FeatureCollection } from 'geojson';
-import { enforceImportLimit, inspectZip } from '../budgets.ts';
+import { enforceImportLimit, extractZipSelected, inspectZip, IMPORT_LIMITS, validateJsonText, type ImportLimits } from '../budgets.ts';
 
 import type { ExportedList, ImportedPhoto, ImportedPlace, ParseResult, ParseWarning, SourceTag } from '../model.ts';
 import { locate } from './geojson.ts';
@@ -55,9 +55,6 @@ export const EXPORT_VERSION = 1;
 export const EXPORT_MINOR = 3;
 /** Name of the GeoJSON document inside the archive. */
 export const ARCHIVE_DOCUMENT = 'triangulair.geojson';
-/** Largest image read from an archive (the format caps are far below: 1.5 MiB). */
-const MAX_ARCHIVE_IMAGE = 16 * 1024 * 1024;
-const MAX_ARCHIVE_DOCUMENT = 256 * 1024 * 1024;
 const IMAGE_PATH = /^photos\/[A-Za-z0-9_-]{1,64}\.(webp|avif|jpg)$/;
 const EXT: Record<string, string> = { 'image/webp': 'webp', 'image/avif': 'avif', 'image/jpeg': 'jpg' };
 
@@ -339,18 +336,27 @@ export function isTriangulairArchive(bytes: Uint8Array): boolean {
 }
 
 /** Reads the archive made by `exportArchive`: the document, and the images its photos name. */
-export function parseTriangulairArchive(bytes: Uint8Array): ParseResult {
+export function parseTriangulairArchive(bytes: Uint8Array, limits: ImportLimits = IMPORT_LIMITS): ParseResult {
   inspectZip(bytes);
-  const files = unzipSync(bytes, {
-    filter: (f) => (f.name === ARCHIVE_DOCUMENT && f.originalSize <= MAX_ARCHIVE_DOCUMENT) || (IMAGE_PATH.test(f.name) && f.originalSize <= MAX_ARCHIVE_IMAGE),
-  });
-  const doc = files[ARCHIVE_DOCUMENT];
+  const docs = extractZipSelected(bytes, new Set([ARCHIVE_DOCUMENT]), limits);
+  const doc = docs[ARCHIVE_DOCUMENT];
   if (!doc) throw new Error('not a TrianguLair export');
-  const json: unknown = JSON.parse(strFromU8(doc));
+  const text = strFromU8(doc);
+  validateJsonText(text, limits);
+  const json: unknown = JSON.parse(text);
   if (!isTriangulairExport(json)) throw new Error('not a TrianguLair export');
-  enforceImportLimit('records', (json as { features: unknown[] }).features.length);
-  delete files[ARCHIVE_DOCUMENT];
-  return parseTriangulairExport(json, { images: files });
+  const names = new Set<string>();
+  for (const feature of (json as ExportDocument).features) {
+    for (const photo of feature.properties.media ?? []) {
+      if (photo.image && IMAGE_PATH.test(photo.image)) names.add(photo.image);
+      if (photo.thumb_image && IMAGE_PATH.test(photo.thumb_image)) names.add(photo.thumb_image);
+    }
+  }
+  const images = extractZipSelected(bytes, names, {
+    ...limits,
+    expandedBytes: Math.max(0, limits.expandedBytes - doc.byteLength),
+  });
+  return parseTriangulairExport(json, { images, limits });
 }
 
 /** One exported photo (strict on what is used; its images when the archive has both). */
@@ -376,7 +382,7 @@ function readPhoto(v: unknown, images: Readonly<Record<string, Uint8Array>> | un
   };
 }
 
-export function parseTriangulairExport(json: unknown, opts: { images?: Readonly<Record<string, Uint8Array>> } = {}): ParseResult {
+export function parseTriangulairExport(json: unknown, opts: { images?: Readonly<Record<string, Uint8Array>>; limits?: ImportLimits } = {}): ParseResult {
   const doc = json as Partial<ExportDocument>;
   const meta = doc.triangulair!;
   if (typeof meta.version !== 'number' || meta.version > EXPORT_VERSION) {
@@ -384,6 +390,8 @@ export function parseTriangulairExport(json: unknown, opts: { images?: Readonly<
   }
   const warnings: ParseWarning[] = [];
   if ((meta.minor ?? 0) > EXPORT_MINOR) warnings.push({ code: 'newer-version', detail: `${meta.version}.${meta.minor}` });
+  const limits = opts.limits ?? IMPORT_LIMITS;
+  enforceImportLimit('records', (doc.features?.length ?? 0) + (meta.tags?.length ?? 0) + (meta.lists?.length ?? 0) + (meta.tag_mappings?.length ?? 0), limits);
   const tags: SourceTag[] = (meta.tags ?? []).map((t) => ({
     key: t.id,
     name: t.name,

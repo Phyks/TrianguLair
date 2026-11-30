@@ -4,7 +4,7 @@
  * (mobile browsers), otherwise downloaded.
  */
 import type { ImportFile } from '@triangulair/import';
-import { IMPORT_LIMITS, ImportLimitError } from '@triangulair/import';
+import { IMPORT_LIMITS, ImportLimitError, ImportUnsupportedError } from '@triangulair/import';
 
 export const IMPORT_ACCEPT = '.json,.geojson,.umap,.kml,.kmz,.zip,.csv,.tsv,.txt,application/json,application/geo+json,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/zip,application/x-zip-compressed,text/csv';
 
@@ -28,7 +28,7 @@ export function pickImportFile(): Promise<ImportFile | null> {
       if (!Number.isSafeInteger(f.size)) {
         settled = true;
         input.remove();
-        reject(new Error('This file picker cannot safely verify the file size. Nothing was imported.'));
+        reject(new ImportUnsupportedError('This file picker cannot safely verify the file size. Nothing was imported.'));
         return;
       }
       if (f.size > IMPORT_LIMITS.inputBytes) {
@@ -37,8 +37,37 @@ export function pickImportFile(): Promise<ImportFile | null> {
         reject(new ImportLimitError('inputBytes', IMPORT_LIMITS.inputBytes));
         return;
       }
-      f.arrayBuffer()
-        .then((buf) => done({ name: f.name, bytes: new Uint8Array(buf) }))
+      if (typeof f.stream !== 'function') {
+        settled = true;
+        input.remove();
+        reject(new ImportUnsupportedError('This browser cannot safely stream the selected file. Nothing was imported.'));
+        return;
+      }
+      Promise.resolve().then(async () => {
+        // Stream incrementally; do not trust the File metadata as the only bound.
+        const reader = f.stream().getReader();
+        let total = 0;
+        const bytes = new Uint8Array(f.size);
+        try {
+          while (true) {
+            const part = await reader.read();
+            if (part.done) break;
+            total += part.value.byteLength;
+            if (total > IMPORT_LIMITS.inputBytes) throw new ImportLimitError('inputBytes', IMPORT_LIMITS.inputBytes);
+            if (total > bytes.byteLength) throw new ImportUnsupportedError('The selected file changed while being read. Nothing was imported.');
+            bytes.set(part.value, total - part.value.byteLength);
+          }
+          if (total !== f.size) throw new ImportUnsupportedError('This file changed while being read. Nothing was imported.');
+          done({ name: f.name, bytes });
+        } catch (e) {
+          await reader.cancel().catch(() => undefined);
+          settled = true;
+          input.remove();
+          reject(e instanceof ImportLimitError || e instanceof ImportUnsupportedError ? e : new ImportUnsupportedError());
+        } finally {
+          reader.releaseLock();
+        }
+      })
         .catch((e: unknown) => {
           settled = true;
           input.remove();

@@ -37,7 +37,7 @@ export function sniffDelimiter(text: string): string {
   return best;
 }
 
-export function parseCsvRows(input: string, delimiter?: string): { rows: string[][]; delimiter: string } {
+export function parseCsvRows(input: string, delimiter?: string, maxRecords = Number.MAX_SAFE_INTEGER): { rows: string[][]; delimiter: string } {
   const text = stripBom(input);
   const d = delimiter ?? sniffDelimiter(text);
   const rows: string[][] = [];
@@ -74,6 +74,7 @@ export function parseCsvRows(input: string, delimiter?: string): { rows: string[
     } else if (ch === '\r' || ch === '\n') {
       row.push(field);
       rows.push(row);
+      if (rows.length > maxRecords + 1) throw new ImportLimitError('records', maxRecords);
       row = [];
       field = '';
       i += ch === '\r' && text[i + 1] === '\n' ? 2 : 1;
@@ -90,8 +91,8 @@ export function parseCsvRows(input: string, delimiter?: string): { rows: string[
   return { rows: rows.filter((r) => r.some((f) => f.trim() !== '')), delimiter: d };
 }
 
-export function parseCsv(input: string, delimiter?: string): CsvTable {
-  const { rows, delimiter: d } = parseCsvRows(input, delimiter);
+export function parseCsv(input: string, delimiter?: string, maxRecords = Number.MAX_SAFE_INTEGER): CsvTable {
+  const { rows, delimiter: d } = parseCsvRows(input, delimiter, maxRecords);
   const headers = (rows[0] ?? []).map((h) => h.trim());
   return { headers, rows: rows.slice(1), delimiter: d };
 }
@@ -104,3 +105,4 @@ export function csvField(v: string, delimiter = ','): string {
 export function toCsv(headers: readonly string[], rows: readonly (readonly string[])[], delimiter = ','): string {
   return [headers, ...rows].map((r) => r.map((f) => csvField(f, delimiter)).join(delimiter)).join('\r\n') + '\r\n';
 }
+import { ImportLimitError } from './budgets.ts';

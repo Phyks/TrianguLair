@@ -8,25 +8,57 @@ import * as DocumentPicker from 'expo-document-picker';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import type { ImportFile } from '@triangulair/import';
-import { IMPORT_LIMITS, ImportLimitError } from '@triangulair/import';
+import { IMPORT_LIMITS, ImportLimitError, ImportUnsupportedError } from '@triangulair/import';
 
 export async function pickImportFile(): Promise<ImportFile | null> {
   // Any type: the formats are told apart by content (a Mapstr or TrianguLair ZIP, KMZ, CSV, GeoJSON…);
   // pickers often give a .geojson or .kmz a generic type, so a type list would grey them out.
-  const r = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true, multiple: false });
+  const r = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: false, multiple: false });
   if (r.canceled || !r.assets?.[0]) return null;
   const asset = r.assets[0];
   if (typeof asset.size !== 'number' || !Number.isFinite(asset.size)) {
-    throw new Error('This file picker cannot safely verify the file size. Nothing was imported.');
+    throw new ImportUnsupportedError('This file picker cannot safely verify the file size. Nothing was imported.');
   }
   if (asset.size > IMPORT_LIMITS.inputBytes) throw new ImportLimitError('inputBytes', IMPORT_LIMITS.inputBytes);
   const source = new File(asset.uri);
   if (typeof source.size !== 'number' || source.size !== asset.size) {
+    throw new ImportUnsupportedError('This file picker cannot safely verify the file size. Nothing was imported.');
+  }
+  const size = source.size;
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size !== asset.size) {
     throw new Error('This file picker cannot safely verify the file size. Nothing was imported.');
   }
-  const bytes = await source.bytes();
-  if (bytes.byteLength > IMPORT_LIMITS.inputBytes) throw new ImportLimitError('inputBytes', IMPORT_LIMITS.inputBytes);
-  return { name: asset.name, bytes };
+  if (size > IMPORT_LIMITS.inputBytes) throw new ImportLimitError('inputBytes', IMPORT_LIMITS.inputBytes);
+  if (typeof source.stream !== 'function') {
+    throw new ImportUnsupportedError('This native runtime cannot safely stream the selected file. Nothing was imported.');
+  }
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = source.stream().getReader();
+  } catch {
+    throw new ImportUnsupportedError('This native runtime cannot safely stream the selected file. Nothing was imported.');
+  }
+  try {
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    while (true) {
+      const part = await reader.read();
+      if (part.done) break;
+      if (part.value.byteLength === 0 || part.value.byteLength > size - offset) {
+        throw new ImportUnsupportedError('This file changed while being read. Nothing was imported.');
+      }
+      bytes.set(part.value, offset);
+      offset += part.value.byteLength;
+    }
+    if (offset !== size) throw new ImportUnsupportedError('This file changed while being read. Nothing was imported.');
+    return { name: asset.name, bytes };
+  } catch (e) {
+    await reader.cancel().catch(() => undefined);
+    if (e instanceof ImportLimitError || e instanceof ImportUnsupportedError) throw e;
+    throw new ImportUnsupportedError();
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 /**

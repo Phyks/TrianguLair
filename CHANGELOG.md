@@ -9,8 +9,8 @@ All notable changes to TrianguLair are listed here. The format follows
 
 ### Fixed
 
-- Bound import file selection, archive expansion, parser depth and record counts to the approved safety budgets.
-  ZIP member metadata is checked before extraction, and KMZ selection inflates only its chosen KML document.
+- Bound import picker reads, actual streamed archive expansion, JSON/XML depth and cumulative records to approved
+  safety budgets. ZIP processing selects only needed members and images; unsupported runtimes/codecs fail closed.
 
 ### Documentation
 

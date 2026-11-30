@@ -44,6 +44,8 @@ import {
   type ItemGroup,
   type ParseResult,
   type PlanOptions,
+  ImportLimitError,
+  ImportUnsupportedError,
 } from '@triangulair/import';
 import type { Repository } from '@triangulair/data';
 import { osmSignals } from '@triangulair/osm';
@@ -155,8 +157,8 @@ function ImportScreen() {
     try {
       const f = await pickImportFile();
       if (f) await openFile(f);
-    } catch {
-      setMessage({ tone: 'warning', text: t('import.error.unreadable') });
+    } catch (e) {
+      setMessage({ tone: 'warning', text: t(e instanceof ImportLimitError ? 'import.error.limit' : e instanceof ImportUnsupportedError ? 'import.error.unsupported' : 'import.error.unreadable') });
       setStep({ kind: 'home' });
     }
   };
@@ -276,7 +278,14 @@ function ImportScreen() {
             <Button
               label={t('import.mapping.continue')}
               disabled={problems.length > 0}
-              onPress={() => void startMatching(readCsvWithMapping(step.table, step.mapping, step.fileName), `${step.fileName}.csv`)}
+              onPress={() => {
+                try {
+                  void startMatching(readCsvWithMapping(step.table, step.mapping, step.fileName), `${step.fileName}.csv`);
+                } catch (e) {
+                  setMessage({ tone: 'warning', text: t(e instanceof ImportLimitError ? 'import.error.limit' : 'import.error.unreadable') });
+                  setStep({ kind: 'home' });
+                }
+              }}
               testID="mapping-continue"
             />
           </>

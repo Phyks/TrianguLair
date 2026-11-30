@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { ImportLimitError } from './budgets.ts';
 /**
  * A tolerant, dependency-free XML reader for KML: React Native has no
  * DOMParser. Elements, attributes, text, CDATA, comments, processing
@@ -33,7 +34,7 @@ const localName = (n: string) => {
   return i >= 0 ? n.slice(i + 1) : n;
 };
 
-export function parseXml(input: string): XmlElement {
+export function parseXml(input: string, maxDepth = 32): XmlElement {
   const root: XmlElement = { name: '#document', attrs: {}, children: [], text: '' };
   const stack: XmlElement[] = [root];
   const top = () => stack[stack.length - 1]!;
@@ -108,7 +109,7 @@ export function parseXml(input: string): XmlElement {
       top().children.push(el);
       if (!selfClosing) {
         stack.push(el);
-        if (stack.length - 1 > 32) throw new Error('XML nesting exceeds the supported safety limit (32).');
+        if (stack.length - 1 > maxDepth) throw new ImportLimitError('depth', maxDepth);
       }
       i = j + 1;
     }
