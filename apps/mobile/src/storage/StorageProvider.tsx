@@ -10,6 +10,7 @@ import type { StorageConfig } from './config';
 import { readAdapter, writeAdapter } from './adapters';
 import { storageMoveHooks, type OpenInvitationSummary, type StorageAccess } from './interfaces';
 import { REDIRECT_KEEP_MS } from './migration';
+import { initializeOwnerNamespace, ownerScopedConfig } from './namespace';
 import { LOCAL_ONLY, afterMove, parseStorageState, recoverPendingMove, serializeStorageState, type StorageState } from './state';
 
 export interface SwitchResult {
@@ -89,6 +90,16 @@ export function StorageProvider({ children }: { children: ReactNode }) {
   const switchTo = useCallback(
     async (to: StorageConfig, master: MasterKeySource): Promise<SwitchResult> => {
       const before = stateRef.current;
+      // First-time writable setup must never adopt a shared/legacy folder. Make
+      // a dedicated per-owner address and prove exclusive create/read/delete
+      // there before recording a pending move or rotating the certified URL.
+      // Existing configured storage (including beta legacy paths) is untouched.
+      if (!before.current) {
+        const owner = identityRef.current.state.kind === 'ready' ? identityRef.current.state.record.owner : '';
+        const scoped = ownerScopedConfig(to, owner);
+        await initializeOwnerNamespace(writeAdapter(scoped));
+        to = scoped;
+      }
       // 1. Remember the move first: a crash after the certificate is finished on the next start.
       await save({ ...before, pendingMove: { to, startedAt: Date.now() } });
       let rotation: RotationResult;
