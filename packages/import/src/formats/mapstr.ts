@@ -47,7 +47,7 @@ import { strFromU8 } from 'fflate';
 import { parseCsv, stripBom, type CsvTable } from '../csv.ts';
 import type { ImportedPlace, ParseResult, ParseWarning, SourceTag } from '../model.ts';
 import { normalizeColor, normalizeRatings, str, uniq, validLatLon } from '../util.ts';
-import { enforceImportLimit, extractZipSelected, inspectZip, IMPORT_LIMITS, validateJsonText, type ImportLimits } from '../budgets.ts';
+import { BoundedZip, enforceImportLimit, inspectZip, IMPORT_LIMITS, validateJsonText, type ImportLimits } from '../budgets.ts';
 
 export const MAPSTR_CSV_HEADER = ['date', 'name', 'address', 'icon', 'userComment', 'rating', 'tags', 'photos'] as const;
 
@@ -392,13 +392,14 @@ export function parseMapstr(files: MapstrFiles, limits: ImportLimits = IMPORT_LI
 
 /** The Mapstr ZIP: `mapstr.csv` and/or `mapstr.geojson`, macOS junk ignored. */
 export function parseMapstrZip(bytes: Uint8Array, limits: ImportLimits = IMPORT_LIMITS): ParseResult {
-  const candidates = inspectZip(bytes).filter((f) => entryKind(f.name) !== null);
+  const archive = new BoundedZip(bytes, limits);
+  const candidates = archive.entries.filter((f) => entryKind(f.name) !== null);
   const chosen = new Map<'csv' | 'geojson', string>();
   for (const e of candidates.sort((a, b) => a.name.split('/').length - b.name.split('/').length)) {
     const k = entryKind(e.name)!;
     if (!chosen.has(k)) chosen.set(k, e.name);
   }
-  const entries = extractZipSelected(bytes, new Set(chosen.values()), limits);
+  const entries = archive.extract(new Set(chosen.values()));
   const files: MapstrFiles = {};
   // The shallowest entry wins if a ZIP holds two copies.
   for (const name of Object.keys(entries).sort((a, b) => a.split('/').length - b.split('/').length)) {

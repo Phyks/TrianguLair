@@ -15,7 +15,7 @@ import { parseGoogleMapsUrl } from '../google.ts';
 import { bytesToText, kmlColor, normalizeColor, parseDate, parseStatus, splitTags, str, stripHtml, uniq, validLatLon } from '../util.ts';
 import { allText, child, childText, children, descendants, parseXml, type XmlElement } from '../xml.ts';
 import { locate, pick } from './geojson.ts';
-import { enforceImportLimit, extractZipSelected, IMPORT_LIMITS, inspectZip, utf8ByteLength, type ImportLimits } from '../budgets.ts';
+import { BoundedZip, enforceImportLimit, IMPORT_LIMITS, MAX_XML_NODES, utf8ByteLength, type ImportLimits } from '../budgets.ts';
 
 const ORGANIC_COLORS: Record<string, string> = {
   red: '#E51B23',
@@ -148,7 +148,7 @@ export interface KmlOptions {
 
 export function parseKml(text: string, opts: KmlOptions = {}, limits: ImportLimits = IMPORT_LIMITS): ParseResult {
   enforceImportLimit('inputBytes', utf8ByteLength(text, limits.inputBytes), limits);
-  const root = parseXml(text, limits.depth);
+  const root = parseXml(text, limits.depth, MAX_XML_NODES);
   const warnings: ParseWarning[] = [];
   const places: ImportedPlace[] = [];
   const tagDefs = new Map<string, SourceTag>();
@@ -226,10 +226,11 @@ export function parseKml(text: string, opts: KmlOptions = {}, limits: ImportLimi
 
 /** The main KML of a KMZ: `doc.kml` at the root, else the first `.kml` entry. */
 export function kmlFromKmz(bytes: Uint8Array, limits: ImportLimits = IMPORT_LIMITS): string {
-  const names = inspectZip(bytes, limits).map((e) => e.name).filter((n) => /\.kml$/i.test(n));
+  const archive = new BoundedZip(bytes, limits);
+  const names = archive.entries.map((e) => e.name).filter((n) => /\.kml$/i.test(n));
   const main = names.find((n) => n.toLowerCase() === 'doc.kml') ?? names.sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))[0];
   if (!main) throw new Error('This KMZ file holds no KML document.');
-  const files = extractZipSelected(bytes, new Set([main]), limits);
+  const files = archive.extract(new Set([main]));
   return bytesToText(files[main]!);
 }
 

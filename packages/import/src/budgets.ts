@@ -12,9 +12,10 @@ export const IMPORT_LIMITS = Object.freeze({
 
 export type ImportLimitKind = keyof typeof IMPORT_LIMITS;
 export type ImportLimits = { readonly [K in ImportLimitKind]: number };
+export type ImportStructuralLimit = 'csvCells' | 'csvColumns' | 'jsonTokens' | 'xmlNodes';
 export class ImportLimitError extends Error {
   readonly code = 'import-limit';
-  constructor(readonly limit: ImportLimitKind, readonly maximum: number) {
+  constructor(readonly limit: ImportLimitKind | ImportStructuralLimit, readonly maximum: number) {
     super(`Import exceeds the supported ${limit} safety limit (${maximum}).`);
     this.name = 'ImportLimitError';
   }
@@ -59,12 +60,35 @@ export function checkImportInput(file: { bytes?: Uint8Array; text?: string }, li
 }
 
 const COUNTED_ARRAYS = new Set(['features', 'places', 'data', 'lists', 'tags', 'tag_mappings', 'items', 'media']);
+/**
+ * fflate 0.8.3's synchronous Inflate grows its working output buffer in
+ * 131072-byte steps. DEFLATE can emit at most 258 bytes for a two-bit
+ * length/distance pair (1032:1 byte ratio). An incomplete stored block can
+ * leave at most 65535 raw bytes buffered, plus one 1024-byte feed (≤1.06 MB
+ * DEFLATE output): under 1.13 MB per callback. cbuf's doubling/step growth
+ * stays under 2.5 MB. We reject callbacks over 1.2 MB before retaining them.
+ * Keep fflate version pinned by the package lock and revisit this source
+ * audit if that implementation changes.
+ */
+export const ZIP_INPUT_CHUNK_BYTES = 1024;
+export const ZIP_MAX_OUTPUT_OVERSHOOT_BYTES = 1_200_000;
+export const ZIP_MAX_DECODER_WORKING_BYTES = 2_500_000;
+export const MAX_CSV_COLUMNS = 256;
+export const MAX_CSV_CELLS = 2_000_000;
+export const MAX_JSON_TOKENS = 4_000_000;
+export const MAX_XML_NODES = 1_000_000;
+export const MAX_XML_TAG_BYTES = 1_000_000;
+export const MAX_XML_ATTRIBUTES = 256;
 
 /** Validate JSON nesting and aggregate count-bearing arrays before JSON.parse allocates objects. */
-export function validateJsonText(text: string, limits: ImportLimits = IMPORT_LIMITS): void {
+export function validateJsonText(text: string, limits: ImportLimits = IMPORT_LIMITS, maxTokens = MAX_JSON_TOKENS): void {
   type Frame = { kind: '{' | '['; key?: string; currentKey?: string | undefined; keyExpected?: boolean; escape?: boolean; string?: boolean; stringStart?: number; readingKey?: boolean };
   const stack: Frame[] = [];
   let count = 0;
+  let tokens = 0;
+  const token = () => {
+    if (++tokens > maxTokens) throw new ImportLimitError('jsonTokens', maxTokens);
+  };
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
     const top = stack[stack.length - 1];
@@ -74,13 +98,16 @@ export function validateJsonText(text: string, limits: ImportLimits = IMPORT_LIM
       else if (ch === '"') {
         top.string = false;
         if (top.kind === '{' && top.readingKey) {
-          try { top.currentKey = JSON.parse(text.slice(top.stringStart!, i + 1)) as string; } catch { top.currentKey = undefined; }
+          if (i - top.stringStart! <= 128) {
+            try { top.currentKey = JSON.parse(text.slice(top.stringStart!, i + 1)) as string; } catch { top.currentKey = undefined; }
+          } else top.currentKey = undefined;
           top.readingKey = false;
         }
       }
       continue;
     }
     if (ch === '"') {
+      token();
       if (top) {
         if (top.kind === '[' && COUNTED_ARRAYS.has(top.key ?? '')) {
           count++;
@@ -93,6 +120,7 @@ export function validateJsonText(text: string, limits: ImportLimits = IMPORT_LIM
       continue;
     }
     if (ch === '{' || ch === '[') {
+      token();
       if (top?.kind === '[' && COUNTED_ARRAYS.has(top.key ?? '')) {
         count++;
         enforceImportLimit('records', count, limits);
@@ -101,16 +129,17 @@ export function validateJsonText(text: string, limits: ImportLimits = IMPORT_LIM
       const key = top?.kind === '{' ? top.currentKey : undefined;
       if (top?.kind === '{') top.currentKey = undefined;
       stack.push({ kind: ch, ...(key !== undefined && { key }), keyExpected: true });
-    } else if (ch === '}' || ch === ']') stack.pop();
+    } else if (ch === '}' || ch === ']') { token(); stack.pop(); }
     else if (ch === ',' && top?.kind === '{') top.keyExpected = true;
     else if (ch === ':' && top?.kind === '{') top.keyExpected = false;
-    else if (top?.kind === '[' && !/\s/.test(ch) && ch !== ',') {
-      if (COUNTED_ARRAYS.has(top.key ?? '')) {
+    else if (top && !/\s/.test(ch) && ch !== ',' && ch !== ':') {
+      token();
+      if (top.kind === '[' && COUNTED_ARRAYS.has(top.key ?? '')) {
         count++;
         enforceImportLimit('records', count, limits);
       }
       // Do not count subsequent characters of scalar values; jump strings handled above.
-      while (i + 1 < text.length && !/[,\]\s]/.test(text[i + 1]!)) i++;
+      while (i + 1 < text.length && !/[,:}\]\s]/.test(text[i + 1]!)) i++;
     }
   }
 }
@@ -119,7 +148,6 @@ export function validateJsonText(text: string, limits: ImportLimits = IMPORT_LIM
 export function inspectZip(bytes: Uint8Array, limits: ImportLimits = IMPORT_LIMITS): { name: string; size: number }[] {
   const entries: { name: string; size: number }[] = [];
   const names = new Set<string>();
-  let expanded = 0;
   // Returning false makes fflate skip decompression. Metadata is checked before
   // any selected member can be allocated by the subsequent extraction pass.
   unzipSync(bytes, { filter: (entry) => {
@@ -133,54 +161,115 @@ export function inspectZip(bytes: Uint8Array, limits: ImportLimits = IMPORT_LIMI
   return entries;
 }
 
-/** Decompress only named members, bounding every emitted chunk before retaining it. */
-export function extractZipSelected(bytes: Uint8Array, names: ReadonlySet<string>, limits: ImportLimits = IMPORT_LIMITS): Unzipped {
-  const metadata = inspectZip(bytes, limits);
-  const selected = metadata.filter((e) => names.has(e.name));
-  let expectedTotal = 0;
-  for (const e of selected) {
-    enforceImportLimit('entryBytes', e.size, limits);
-    expectedTotal += e.size;
-    enforceImportLimit('expandedBytes', expectedTotal, limits);
+/** One archive's shared metadata and actual-byte accounting across extraction passes. */
+export class BoundedZip {
+  readonly entries: readonly { name: string; size: number }[];
+  private readonly byName: Map<string, number>;
+  private actualTotal = 0;
+  private readonly extracted = new Set<string>();
+
+  constructor(private readonly bytes: Uint8Array, readonly limits: ImportLimits = IMPORT_LIMITS) {
+    this.entries = inspectZip(bytes, limits);
+    this.byName = new Map(this.entries.map(({ name, size }) => [name, size]));
   }
-  const parts = new Map<string, Uint8Array[]>();
-  const sizes = new Map<string, number>();
-  let actualTotal = 0;
-  let failure: Error | undefined;
-  const unzip = new Unzip((file) => {
-    if (failure || !names.has(file.name)) return;
-    if (file.originalSize !== undefined) enforceImportLimit('entryBytes', file.originalSize, limits);
-    const chunks: Uint8Array[] = [];
-    parts.set(file.name, chunks);
-    sizes.set(file.name, 0);
-    file.ondata = (err, data) => {
-      if (failure) { file.terminate(); return; }
-      if (err) { failure = new ImportUnsupportedError('This archive uses an unsupported or invalid compression method. Nothing was imported.'); return; }
-      const size = (sizes.get(file.name) ?? 0) + data.byteLength;
-      if (size > limits.entryBytes) { failure = new ImportLimitError('entryBytes', limits.entryBytes); file.terminate(); return; }
-      actualTotal += data.byteLength;
-      if (actualTotal > limits.expandedBytes) { failure = new ImportLimitError('expandedBytes', limits.expandedBytes); file.terminate(); return; }
-      sizes.set(file.name, size);
-      chunks.push(data);
-    };
-    try { file.start(); }
-    catch { failure = new ImportUnsupportedError(); }
-  });
-  unzip.register(UnzipInflate);
-  unzip.register(UnzipPassThrough);
-  try { unzip.push(bytes, true); }
-  catch { throw failure ?? new ImportUnsupportedError(); }
-  if (failure) throw failure;
-  const out: Unzipped = {};
-  for (const [name, chunks] of parts) {
-    const size = sizes.get(name) ?? 0;
-    if (metadata.find((e) => e.name === name)?.size !== size) {
-      throw new ImportUnsupportedError('Archive entry length did not match its declared size. Nothing was imported.');
+
+  extract(names: ReadonlySet<string>, observe?: (compressedChunk: number, outputChunk: number) => void): Unzipped {
+    const selected = this.entries.filter((e) => names.has(e.name));
+    let expectedTotal = 0;
+    for (const e of selected) {
+      if (this.extracted.has(e.name)) throw new ImportUnsupportedError('Archive member selected more than once. Nothing was imported.');
+      enforceImportLimit('entryBytes', e.size, this.limits);
+      expectedTotal += e.size;
+      enforceImportLimit('expandedBytes', this.actualTotal + expectedTotal, this.limits);
     }
-    const joined = new Uint8Array(size);
-    let at = 0;
-    for (const chunk of chunks) { joined.set(chunk, at); at += chunk.byteLength; }
-    out[name] = joined;
+
+    const outputs = new Map<string, Uint8Array<ArrayBuffer>>();
+    const sizes = new Map<string, number>();
+    const seen = new Set<string>();
+    const completed = new Set<string>();
+    const localNames = new Set<string>();
+    let failure: Error | undefined;
+    const unzip = new Unzip((file) => {
+      if (failure) return;
+      if (localNames.has(file.name) || !this.byName.has(file.name)) {
+        failure = new ImportUnsupportedError('Archive entry names changed or repeated during extraction. Nothing was imported.');
+        return;
+      }
+      localNames.add(file.name);
+      if (!names.has(file.name)) return;
+      seen.add(file.name);
+      outputs.set(file.name, new Uint8Array(this.byName.get(file.name)!) as Uint8Array<ArrayBuffer>);
+      sizes.set(file.name, 0);
+      file.ondata = (err, data, final) => {
+        if (failure) { file.terminate(); return; }
+        if (err || !data) {
+          failure = new ImportUnsupportedError('This archive uses an unsupported or invalid compression method. Nothing was imported.');
+          file.terminate();
+          return;
+        }
+        observe?.(0, data.byteLength);
+        if (data.byteLength > ZIP_MAX_OUTPUT_OVERSHOOT_BYTES) {
+          failure = new ImportUnsupportedError('Archive decoder output exceeded its verified chunk bound. Nothing was imported.');
+          file.terminate();
+          return;
+        }
+        const size = (sizes.get(file.name) ?? 0) + data.byteLength;
+        if (size > this.byName.get(file.name)!) {
+          failure = new ImportUnsupportedError('Archive entry expanded beyond its declared length. Nothing was imported.');
+          file.terminate();
+          return;
+        }
+        if (size > this.limits.entryBytes) {
+          failure = new ImportLimitError('entryBytes', this.limits.entryBytes);
+          file.terminate();
+          return;
+        }
+        if (this.actualTotal + data.byteLength > this.limits.expandedBytes) {
+          failure = new ImportLimitError('expandedBytes', this.limits.expandedBytes);
+          file.terminate();
+          return;
+        }
+        outputs.get(file.name)!.set(data, size - data.byteLength);
+        sizes.set(file.name, size);
+        this.actualTotal += data.byteLength;
+        if (final) completed.add(file.name);
+      };
+      try { file.start(); }
+      catch { failure = new ImportUnsupportedError(); }
+    });
+    unzip.register(UnzipInflate);
+    unzip.register(UnzipPassThrough);
+    try {
+      for (let offset = 0; offset < this.bytes.byteLength; offset += ZIP_INPUT_CHUNK_BYTES) {
+        if (failure) break;
+        const end = Math.min(offset + ZIP_INPUT_CHUNK_BYTES, this.bytes.byteLength);
+        observe?.(end - offset, 0);
+        unzip.push(this.bytes.subarray(offset, end), end === this.bytes.byteLength);
+      }
+    } catch { failure ??= new ImportUnsupportedError(); }
+    if (failure) throw failure;
+
+    if (localNames.size !== this.entries.length || this.entries.some((e) => !localNames.has(e.name))) {
+      throw new ImportUnsupportedError('Archive local entries did not match its directory. Nothing was imported.');
+    }
+    for (const e of selected) {
+      if (!seen.has(e.name) || !completed.has(e.name)) {
+        throw new ImportUnsupportedError('A selected archive member was missing or incomplete. Nothing was imported.');
+      }
+      if (sizes.get(e.name) !== e.size) {
+        throw new ImportUnsupportedError('Archive entry length did not match its declared size. Nothing was imported.');
+      }
+    }
+    const out: Unzipped = {};
+    for (const e of selected) {
+      out[e.name] = outputs.get(e.name)!;
+      this.extracted.add(e.name);
+    }
+    return out;
   }
-  return out;
+}
+
+/** Decompress only named members with one-pass archive accounting. */
+export function extractZipSelected(bytes: Uint8Array, names: ReadonlySet<string>, limits: ImportLimits = IMPORT_LIMITS): Unzipped {
+  return new BoundedZip(bytes, limits).extract(names);
 }

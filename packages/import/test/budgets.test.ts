@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { strToU8, zipSync } from 'fflate';
-import { checkImportInput, enforceImportLimit, extractZipSelected, IMPORT_LIMITS, ImportLimitError, validateJsonText } from '../src/budgets.ts';
+import { strFromU8, strToU8, zipSync } from 'fflate';
+import { BoundedZip, checkImportInput, enforceImportLimit, extractZipSelected, IMPORT_LIMITS, ImportLimitError, validateJsonText, ZIP_INPUT_CHUNK_BYTES, ZIP_MAX_OUTPUT_OVERSHOOT_BYTES } from '../src/budgets.ts';
 import { readCsvWithMapping, readImportFile } from '../src/detect.ts';
 import { parseCsv } from '../src/csv.ts';
 import { kmlFromKmz } from '../src/formats/kml.ts';
+import { parseXml } from '../src/xml.ts';
 
 describe('normal import budgets', () => {
   it('publishes the approved decimal ceilings and rejects one byte over', () => {
@@ -34,11 +35,39 @@ describe('normal import budgets', () => {
       .toThrow(ImportLimitError);
   });
 
+  it('bounds wide CSV rows and structural parser work before building large intermediate arrays', () => {
+    expect(() => parseCsv('a,b,c', undefined, 10, 10, 2)).toThrow(ImportLimitError);
+    expect(() => validateJsonText('{"x":1}', IMPORT_LIMITS, 2)).toThrow(ImportLimitError);
+    expect(() => parseXml('<a><b/></a>', 32, 1)).toThrow(ImportLimitError);
+  });
+
   it('bounds actual selected-member extraction and ignores unselected members', () => {
     const zip = zipSync({ 'doc.kml': strToU8('<kml><Document/></kml>'), 'unused.dat': strToU8('this entry is deliberately not selected') });
     const limits = { ...IMPORT_LIMITS, entryBytes: 100, expandedBytes: 100 };
     expect(extractZipSelected(zip, new Set(['doc.kml']), limits)['doc.kml']?.byteLength).toBeGreaterThan(0);
     expect(() => extractZipSelected(zip, new Set(['unused.dat']), { ...limits, entryBytes: 3 })).toThrow(ImportLimitError);
+  });
+
+  it('feeds the decoder incrementally and bounds every emitted chunk on ordinary generated input', () => {
+    const text = 'ordinary synthetic KML data '.repeat(8_000);
+    const zip = zipSync({ 'doc.kml': strToU8(text) }, { level: 6 });
+    const archive = new BoundedZip(zip, { ...IMPORT_LIMITS, entryBytes: 300_000, expandedBytes: 300_000 });
+    let maxInput = 0;
+    let maxOutput = 0;
+    const extracted = archive.extract(new Set(['doc.kml']), (input, output) => {
+      maxInput = Math.max(maxInput, input);
+      maxOutput = Math.max(maxOutput, output);
+    });
+    expect(strFromU8(extracted['doc.kml']!)).toBe(text);
+    expect(maxInput).toBeLessThanOrEqual(ZIP_INPUT_CHUNK_BYTES);
+    expect(maxOutput).toBeLessThanOrEqual(ZIP_MAX_OUTPUT_OVERSHOOT_BYTES);
+  });
+
+  it('shares the expanded budget across separate document and image extraction passes', () => {
+    const zip = zipSync({ 'triangulair.geojson': strToU8('document'), 'photos/a.jpg': strToU8('photo-bytes') });
+    const archive = new BoundedZip(zip, { ...IMPORT_LIMITS, entryBytes: 20, expandedBytes: 17 });
+    expect(archive.extract(new Set(['triangulair.geojson']))['triangulair.geojson']).toBeTruthy();
+    expect(() => archive.extract(new Set(['photos/a.jpg']))).toThrow(ImportLimitError);
   });
 
   it('returns a typed refusal from the picked-file detector before producing a preview result', () => {

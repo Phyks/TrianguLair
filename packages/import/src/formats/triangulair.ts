@@ -39,7 +39,7 @@ import {
 } from '@triangulair/data';
 import { strFromU8, strToU8, zipSync, type Zippable } from 'fflate';
 import type { Feature, FeatureCollection } from 'geojson';
-import { enforceImportLimit, extractZipSelected, inspectZip, IMPORT_LIMITS, validateJsonText, type ImportLimits } from '../budgets.ts';
+import { BoundedZip, enforceImportLimit, inspectZip, IMPORT_LIMITS, validateJsonText, type ImportLimits } from '../budgets.ts';
 
 import type { ExportedList, ImportedPhoto, ImportedPlace, ParseResult, ParseWarning, SourceTag } from '../model.ts';
 import { locate } from './geojson.ts';
@@ -337,8 +337,8 @@ export function isTriangulairArchive(bytes: Uint8Array): boolean {
 
 /** Reads the archive made by `exportArchive`: the document, and the images its photos name. */
 export function parseTriangulairArchive(bytes: Uint8Array, limits: ImportLimits = IMPORT_LIMITS): ParseResult {
-  inspectZip(bytes);
-  const docs = extractZipSelected(bytes, new Set([ARCHIVE_DOCUMENT]), limits);
+  const archive = new BoundedZip(bytes, limits);
+  const docs = archive.extract(new Set([ARCHIVE_DOCUMENT]));
   const doc = docs[ARCHIVE_DOCUMENT];
   if (!doc) throw new Error('not a TrianguLair export');
   const text = strFromU8(doc);
@@ -352,10 +352,7 @@ export function parseTriangulairArchive(bytes: Uint8Array, limits: ImportLimits 
       if (photo.thumb_image && IMAGE_PATH.test(photo.thumb_image)) names.add(photo.thumb_image);
     }
   }
-  const images = extractZipSelected(bytes, names, {
-    ...limits,
-    expandedBytes: Math.max(0, limits.expandedBytes - doc.byteLength),
-  });
+  const images = archive.extract(names);
   return parseTriangulairExport(json, { images, limits });
 }
 
