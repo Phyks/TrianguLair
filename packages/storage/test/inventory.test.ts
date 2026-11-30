@@ -6,7 +6,7 @@ const proof = (overrides: Partial<VerifiedOwnership> = {}): VerifiedOwnership =>
   adapterScope: 'owners/one/',
   completeHistory: true,
   references: new Map([['owners/one/packs/known.bin', 'b2b256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA']]),
-  authenticatedRecords: new Set(['owners/one/vault.bin']),
+  authenticatedRecords: new Map(),
   foreignPaths: new Set(),
   ...overrides,
 });
@@ -21,7 +21,7 @@ describe('owned inventory', () => {
       file('owners/one/nested/unrelated'),
       file('owners/one/vault.bin'),
       file('owners/two/packs/known.bin'),
-    ], proof(), new Map([['owners/one/packs/known.bin', hash], ['owners/one/vault.bin', hash]]));
+    ], proof({ authenticatedRecords: new Map([['owners/one/vault.bin', hash]]) }), new Map([['owners/one/packs/known.bin', hash], ['owners/one/vault.bin', hash]]));
     expect(result.status).toBe('ambiguous');
     expect(result.entries.map((e) => e.disposition)).toEqual(['owned', 'protected', 'protected', 'owned', 'protected']);
   });

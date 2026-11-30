@@ -1,4 +1,5 @@
 import type { ListEntry } from './types.ts';
+import { checkPath, checkPrefix } from './util.ts';
 
 /** Exact evidence produced by a verifier, not inferred from storage paths. */
 export interface VerifiedOwnership {
@@ -9,7 +10,7 @@ export interface VerifiedOwnership {
   /** Paths -> expected content digest from signed owner indexes. */
   readonly references: ReadonlyMap<string, string>;
   /** Paths independently authenticated and owner-bound by a protocol verifier. */
-  readonly authenticatedRecords: ReadonlySet<string>;
+  readonly authenticatedRecords: ReadonlyMap<string, string>;
   /** Paths proven to belong to another owner. */
   readonly foreignPaths: ReadonlySet<string>;
   /** True only when all required current and historical indexes were verified. */
@@ -31,7 +32,14 @@ export interface OwnedInventory {
 }
 
 const HASH = /^b2b256:[A-Za-z0-9_-]{43}$/;
-const VALID_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.?\/)(?!.*\/\/)[^\\]+$/;
+function validPath(path: string): boolean {
+  try {
+    checkPath(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Classify a listing using already-verified owner evidence and hashes of bytes
@@ -58,12 +66,12 @@ export function inventoryOwnedFiles(
   let foreign = false;
   // A signed reference absent from the listing is a missing expected object,
   // not evidence that the inventory is complete.
-  for (const path of proof.references.keys()) {
+  for (const path of new Set([...proof.references.keys(), ...proof.authenticatedRecords.keys()])) {
     if (!byPath.has(path)) entries.push({ path, disposition: 'protected', reason: 'missing' });
   }
   for (const file of listing) {
     const { path } = file;
-    if (!VALID_PATH.test(path)) {
+    if (!validPath(path)) {
       entries.push({ path, disposition: 'protected', reason: 'invalid-path' });
     } else if (!inScope(path, scope)) {
       entries.push({ path, disposition: 'protected', reason: 'out-of-scope' });
@@ -71,18 +79,19 @@ export function inventoryOwnedFiles(
       foreign = true;
       entries.push({ path, disposition: 'protected', reason: 'foreign' });
     } else {
-      const expected = proof.references.get(path);
-      const evidence = expected !== undefined ? 'signed-reference' : proof.authenticatedRecords.has(path) ? 'authenticated-record' : null;
-      if (!evidence) {
+      const signed = proof.references.get(path);
+      const expected = signed ?? proof.authenticatedRecords.get(path);
+      const evidence = signed !== undefined ? 'signed-reference' : 'authenticated-record';
+      if (expected === undefined) {
         ambiguous = true;
         entries.push({ path, disposition: 'protected', reason: 'unknown' });
         continue;
       }
       const actual = observedHashes.get(path);
-      if (!actual || !HASH.test(actual) || (expected !== undefined && actual !== expected)) {
+      if (!actual || !HASH.test(actual) || actual !== expected) {
         entries.push({ path, disposition: 'protected', reason: 'content-mismatch' });
       } else {
-        entries.push({ path, disposition: 'owned', evidence, observedHash: actual, expectedHash: expected ?? actual, generation: null, safeDelete: false });
+        entries.push({ path, disposition: 'owned', evidence, observedHash: actual, expectedHash: expected, generation: null, safeDelete: false });
       }
     }
   }
@@ -92,9 +101,8 @@ export function inventoryOwnedFiles(
 
 function normalizeScope(scope: string): string {
   if (scope === '') return '';
-  const parts = scope.replace(/\/+$/, '').split('/');
-  if (parts.some((p) => !p || p === '.' || p === '..' || p.includes('\\'))) throw new TypeError('Invalid adapter-relative scope');
-  return `${parts.join('/')}/`;
+  checkPrefix(scope);
+  return scope.endsWith('/') ? scope : `${scope}/`;
 }
 
 function inScope(path: string, scope: string): boolean {

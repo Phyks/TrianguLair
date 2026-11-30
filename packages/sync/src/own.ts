@@ -71,7 +71,7 @@ import type { MediaCache } from './media-cache.ts';
 import { imageHash, isPhotoType, mediaFileBytes, mediaPath, newPhotoKey, openPhoto, photoKeyPair, sealPhoto, MAX_PHOTO_SIDE, type PhotoRef } from './photos.ts';
 import type { OwnItem } from './features.ts';
 import { packHash } from '@triangulair/crypto';
-import { INDEX_PATH, NotFound, PUBLIC_LISTS_PATH, PreconditionFailed, fetchSnapshot, type StorageAdapter } from '@triangulair/storage';
+import { INDEX_PATH, NotFound, PUBLIC_LISTS_PATH, PreconditionFailed, fetchSnapshot, inventoryOwnedFiles, type OwnedInventory, type StorageAdapter } from '@triangulair/storage';
 import { audienceOf, computeAudiences, fingerprint, recipientBytes, type Audience } from './audience.ts';
 import { OWN_ANCHOR_STEP, laterAnchor, mergeBooks, sameRecords, type ContactBook } from './contacts.ts';
 import { DeviceRevokedError, NeedsKeyError, PayloadError, classifyError } from './errors.ts';
@@ -368,6 +368,51 @@ export class OwnSync {
   /** The last verified index of mine on the storage (null before the first publication). */
   get index(): SignedIndex | null {
     return this.current?.rolledBack || this.current?.forked ? null : (this.current?.index ?? null);
+  }
+
+  /** Read-only preflight. Never pull/merge a document or publish while deciding ownership. */
+  async ownershipInventory(): Promise<OwnedInventory> {
+    const blocked = (reason: string): OwnedInventory => ({
+      status: 'incomplete', owner: this.owner, adapterScope: '', entries: [], deletionCapability: 'unsupported', reason,
+    });
+    const location = this.sharing.cert.location;
+    const anchor = this.anchor();
+    if (!this.storage.capabilities.list || !location || !anchor) return blocked('verified-scope-unavailable');
+    const listing = await this.storage.list('');
+    const raw = await this.storage.get(INDEX_PATH, { maxBytes: this.limits.indexBytes });
+    if (!raw) return blocked('missing-index');
+    // Verification errors (including wrong owner, address or rollback) abort preflight.
+    const index = verifyIndex(raw.data, { expectedOwner: this.owner, location, lastSeen: anchor, now: this.now() });
+    if (!this.mergeableFork(index) || index.revoked_devices.includes(this.device.keys.id)) return blocked('certificate-changed');
+    const references = new Map(index.packs.map(({ file, hash }) => [file, hash]));
+    if (index.public) references.set(index.public.file, index.public.hash);
+    const authenticatedRecords = new Map([[INDEX_PATH, packHash(raw.data)]]);
+    const observed = new Map(authenticatedRecords);
+    // Read only paths named by the signed index or authenticated at a known protocol path.
+    // Unknown files, including legacy transfer files, are never downloaded for inspection.
+    const listed = new Set(listing.map(({ path }) => path));
+    for (const path of references.keys()) {
+      if (!listed.has(path)) continue;
+      const maxBytes = path.startsWith('media/') ? this.limits.ownFileBytes : this.limits.packBytes;
+      const file = await this.storage.get(path, { maxBytes });
+      if (file) observed.set(path, packHash(file.data));
+    }
+    if (listed.has(VAULT_PATH)) {
+      const vault = await this.storage.get(VAULT_PATH, { maxBytes: 16 * 1024 * 1024 });
+      if (!vault) return blocked('vault-disappeared');
+      openVault(vault.data, this.owner, this.sharing.vaultDataKey);
+      const hash = packHash(vault.data);
+      authenticatedRecords.set(VAULT_PATH, hash);
+      observed.set(VAULT_PATH, hash);
+    }
+    const latest = await this.storage.get(INDEX_PATH, { maxBytes: this.limits.indexBytes });
+    if (!latest || !bytesEqual(raw.data, latest.data)) return blocked('index-changed');
+    // A legacy anchor records the latest revision, not an exhaustive publication journal.
+    // Only a first-generation index has no earlier publications to account for.
+    return inventoryOwnedFiles(listing, {
+      owner: this.owner, adapterScope: '', references, authenticatedRecords, foreignPaths: new Set(),
+      completeHistory: index.seq === 1 && this.rot === 0 && anchor.seq === index.seq,
+    }, observed);
   }
 
   /**
