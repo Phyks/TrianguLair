@@ -31,7 +31,7 @@ export const translationFr: Messages = {
   'translation.suggestOllamaHint': 'Proposée par mon serveur Ollama ({address}), personne d’autre. Relisez-la avant d’enregistrer.',
   'translation.askingOllama': 'Demande à mon serveur Ollama…',
   'translation.versionsHint': 'Les lecteurs voient la version dans leur langue, sinon mon commentaire. Les versions suivent la visibilité du commentaire.',
-  'translation.ollama.address': 'Vérifiez l’adresse (http:// ou https://, un hôte, un port) et le nom du modèle.',
+  'translation.ollama.address': 'Utilisez une adresse HTTPS valide (ou un hôte sans schéma, interprété en HTTPS) et vérifiez le nom du modèle.',
   'translation.ollama.unreachable': 'Le serveur est injoignable d’ici. Est-il allumé, sur ce réseau, et autorise-t-il cette app (OLLAMA_ORIGINS) ?',
   'translation.ollama.timeout': 'Le serveur a mis trop de temps à répondre.',
   'translation.ollama.http': 'Le serveur a répondu par une erreur.',
@@ -53,6 +53,6 @@ export const translationFr: Messages = {
   'translation.settings.saved': 'Enregistré sur cet appareil.',
   'translation.settings.remove': 'Oublier ce serveur',
   'translation.settings.origins': 'Dans un navigateur, Ollama doit autoriser cette app : lancez-le avec OLLAMA_ORIGINS={origin}',
-  'translation.settings.mixedContent': 'Cette app est servie en https : les navigateurs refusent d’appeler une adresse http:// depuis elle (sauf localhost). Mettez Ollama derrière https (un proxy inverse), ou utilisez localhost.',
+  'translation.settings.mixedContent': 'Ollama doit utiliser HTTPS, y compris sur votre réseau local. Placez-le derrière un proxy HTTPS avec un certificat valide.',
   'translation.settings.privacy': 'Seul le commentaire pour lequel je demande une proposition est envoyé, à cette adresse et nulle part ailleurs.',
 };

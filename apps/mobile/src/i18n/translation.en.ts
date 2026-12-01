@@ -31,7 +31,7 @@ export const translationEn: Messages = {
   'translation.suggestOllamaHint': 'Suggested by my Ollama server ({address}), nothing else. Check it before saving.',
   'translation.askingOllama': 'Asking my Ollama server…',
   'translation.versionsHint': 'Readers see the version in their language, else my comment. Versions follow the comment’s visibility.',
-  'translation.ollama.address': 'Check the address (http:// or https://, a host, a port) and the model name.',
+  'translation.ollama.address': 'Use a valid HTTPS address (or a bare host, which defaults to HTTPS) and check the model name.',
   'translation.ollama.unreachable': 'The server cannot be reached from here. Is it on, on this network, and does it allow this app (OLLAMA_ORIGINS)?',
   'translation.ollama.timeout': 'The server took too long to answer.',
   'translation.ollama.http': 'The server answered with an error.',
@@ -53,6 +53,6 @@ export const translationEn: Messages = {
   'translation.settings.saved': 'Saved on this device.',
   'translation.settings.remove': 'Forget this server',
   'translation.settings.origins': 'In a browser, Ollama must allow this app: start it with OLLAMA_ORIGINS={origin}',
-  'translation.settings.mixedContent': 'This app is served over https: browsers refuse to call an http:// address from it (except localhost). Put Ollama behind https (a reverse proxy), or use localhost.',
+  'translation.settings.mixedContent': 'Ollama must use HTTPS, including on your local network. Put it behind an HTTPS reverse proxy with a valid certificate.',
   'translation.settings.privacy': 'Only the comment I ask a suggestion for is sent, to this address and nowhere else.',
 };

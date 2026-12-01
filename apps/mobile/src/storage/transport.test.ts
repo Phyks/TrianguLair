@@ -37,7 +37,7 @@ describe('secure private transport', () => {
     const spy = vi.fn();
     globalThis.fetch = spy as unknown as typeof fetch;
     try {
-      await expect(writeAdapter(webdav()).head('index.json')).rejects.toThrow(/unavailable on this native runtime/);
+      await expect(writeAdapter(webdav()).head('index.json')).rejects.toThrow(/no request was sent/);
       expect(spy).not.toHaveBeenCalled();
     } finally {
       globalThis.fetch = oldFetch;

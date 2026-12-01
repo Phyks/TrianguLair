@@ -17,9 +17,10 @@
  * manual form (app password, pasted link) stays as the fallback, e.g. when the web build cannot
  * reach these endpoints (Nextcloud sends no CORS headers on them).
  */
-import type { FetchLike } from '@triangulair/storage';
+import { isRedirectResponse, ProtocolError, type FetchLike } from '@triangulair/storage';
 
 import { NEXTCLOUD_FOLDER, nextcloudBase } from './config';
+import { secureAppFetch, secureInjectedFetch } from './secureFetch';
 
 /** Name Nextcloud shows for the app password (from the User-Agent; browsers may not send ours). */
 export const NEXTCLOUD_CLIENT_NAME = 'TrianguLair';
@@ -73,11 +74,7 @@ interface Opts {
   fetch?: FetchLike;
 }
 
-const fetchOf = (o: Opts): FetchLike => (i, init) => {
-  const testInjection = !!o.fetch && typeof process !== 'undefined' && process.env.NODE_ENV === 'test';
-  if (typeof document === 'undefined' && !testInjection) throw new NextcloudError('failed', 'Secure redirect handling is unsupported on this native runtime');
-  return (o.fetch ?? globalThis.fetch)(i, init);
-};
+const fetchOf = (o: Opts): FetchLike => o.fetch ? secureInjectedFetch(o.fetch) : secureAppFetch;
 function secureServer(url: string): void {
   if (new URL(url).protocol !== 'https:') throw new NextcloudError('notNextcloud', 'HTTPS is required; update the saved server address');
 }
@@ -103,7 +100,7 @@ async function call(f: FetchLike, url: string, init: RequestInit): Promise<Respo
     const target = new URL(url);
     if (target.protocol !== 'https:' || target.username || target.password) throw new NextcloudError('notNextcloud', 'HTTPS is required; update the saved server address');
     const res = await f(url, { ...init, redirect: 'manual' });
-    if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
+    if (isRedirectResponse(res)) {
       await res.body?.cancel().catch(() => undefined);
       throw new NextcloudError('notNextcloud', 'Nextcloud redirect refused; update the server address');
     }
@@ -117,6 +114,7 @@ async function call(f: FetchLike, url: string, init: RequestInit): Promise<Respo
     return res;
   } catch (e) {
     if (e instanceof NextcloudError) throw e;
+    if (e instanceof ProtocolError) throw new NextcloudError('notNextcloud', 'Nextcloud redirect refused; update the configured endpoint');
     throw new NextcloudError('unreachable', `${init.method ?? 'GET'} ${url}: ${(e as Error)?.message ?? e}`);
   }
 }

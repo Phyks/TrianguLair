@@ -10,6 +10,8 @@
  * temperature 0; `GET /api/tags` for the test (is the model there?).
  */
 import { getSetting, removeSetting, setSetting } from '../data/deviceSettings';
+import { isRedirectResponse } from '@triangulair/storage';
+import { secureAppFetch, secureInjectedFetch } from '../storage/secureFetch';
 
 export interface OllamaConfig {
   /** Base address, `http(s)://host[:port][/path]`, without a trailing slash. */
@@ -100,13 +102,16 @@ async function call(url: string, init: RequestInit, timeoutMs: number, signal: A
   const onAbort = () => ctrl.abort();
   signal?.addEventListener('abort', onAbort);
   try {
-    // Native fetch does not guarantee no-follow behavior; refuse before sending private text.
-    const testInjection = fetchFn !== nativeFetch && typeof process !== 'undefined' && process.env.NODE_ENV === 'test';
-    if (typeof document === 'undefined' && !testInjection) throw new OllamaError('unsupported');
     const target = new URL(url);
     if (target.protocol !== 'https:') throw new OllamaError('address');
-    const res = await fetchFn(url, { ...init, signal: ctrl.signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'manual' });
-    if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
+    const guarded = fetchFn === nativeFetch
+      ? secureAppFetch
+      : secureInjectedFetch((input, requestInit) => fetchFn(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+          requestInit,
+        ));
+    const res = await guarded(url, { ...init, signal: ctrl.signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'manual' });
+    if (isRedirectResponse(res)) {
       await res.body?.cancel().catch(() => undefined);
       throw new OllamaError('unreachable');
     }
