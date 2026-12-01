@@ -9,6 +9,8 @@ import {
   identityFromPhrase,
   issueDeviceCert,
   packHash,
+  sealSharingKey,
+  toB64Url,
   ready,
   verifyIndex,
   type SharingCert,
@@ -138,7 +140,14 @@ async function friends(a: User, b: User) {
 
 describe('SyncController', () => {
   it('moves a freshly reserved source using real signed OwnSync ownership evidence', async () => {
-    const user = makeUser('move-owner');
+    let user!: User;
+    let recoveryCopy: string | null = null;
+    user = makeUser('move-owner', {
+      recoveryCopy: async (sharing) => {
+        recoveryCopy ??= toB64Url(sealSharingKey(sharing, identityFromPhrase(user.created.phrase)));
+        return recoveryCopy;
+      },
+    });
     const nonce = '4d93e17c-31a2-4cfe-89e5-ffef0c46a376';
     const marker = ownerReservation(user.created.record.owner, nonce);
     await initializeOwnerNamespace(user.config, marker, { write: user.storage, read: user.storage });
@@ -149,6 +158,11 @@ describe('SyncController', () => {
     expect(inventory.historyComplete).toBe(false); // current-copy eligibility is not cleanup history
     expect(inventory.currentStatus).toBe('complete');
     expect(inventory.entries).toContainEqual(expect.objectContaining({ path: 'owner.json', disposition: 'owned' }));
+    expect(inventory.entries).toContainEqual(expect.objectContaining({
+      path: `keys/${user.created.record.owner.replace(/^ed25519:/, '')}.bin`,
+      disposition: 'owned',
+      evidence: 'authenticated-record',
+    }));
 
     const destination = new MemoryAdapter();
     const plan = await planMigration(user.storage, destination, {

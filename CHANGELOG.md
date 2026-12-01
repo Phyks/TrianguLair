@@ -13,7 +13,10 @@ All notable changes to TrianguLair are listed here. The format follows
   current signed/authenticated evidence, and re-verify the same revision before certification. A verified fresh
   owner reservation permits only a complete current-copy scope; it does not claim publication-history or cleanup
   completeness. Ambiguous/legacy sources remain blocked. Destination reservation is checked at migration API
-  boundaries, including resume after partial copy.
+  boundaries, including resume after partial copy. The phrase-protected recovery object is included only when
+  its bytes match the locally stored copy for the current certified key; unknown public/raw files remain blocked.
+  The WebDAV browser fixture now discovers owner-scoped paths, checks signed media transfer and raw-file
+  non-transfer, and accepts a disposable endpoint through `STORAGE_E2E_DAV_URL`.
 
 ### Documentation
 

@@ -396,6 +396,7 @@ export class OwnSync {
     if (index.public) references.set(index.public.file, index.public.hash);
     const authenticatedRecords = new Map([[INDEX_PATH, packHash(raw.data)]]);
     const observed = new Map(authenticatedRecords);
+    const listed = new Set(listing.map(({ path }) => path));
     if (reservation) {
       if (reservation.owner !== this.owner || reservation.location !== location || !/^b2b256:[A-Za-z0-9_-]{43}$/.test(reservation.markerHash)) {
         return blocked('reservation-receipt-mismatch');
@@ -420,7 +421,6 @@ export class OwnSync {
     }
     // Read only paths named by the signed index or authenticated at a known protocol path.
     // Unknown files, including legacy transfer files, are never downloaded for inspection.
-    const listed = new Set(listing.map(({ path }) => path));
     for (const path of references.keys()) {
       if (!listed.has(path)) continue;
       const maxBytes = path.startsWith('media/') ? this.limits.ownFileBytes : this.limits.packBytes;

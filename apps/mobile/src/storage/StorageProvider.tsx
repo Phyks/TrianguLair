@@ -253,7 +253,7 @@ export function StorageProvider({ children }: { children: ReactNode }) {
         const owner = identityRef.current.state.kind === 'ready' ? identityRef.current.state.record.owner : '';
         if (receipt) {
           if (owner !== receipt.owner) throw new Error('storage: reservation receipt belongs to another owner');
-          await verifyOwnerReservation(current, receipt);
+          await verifyReservationAtBothPaths(current, receipt);
         }
         const hooks = storageMoveHooks();
         if (!hooks) throw new Error('storage: sync ownership verifier is unavailable');
@@ -275,19 +275,23 @@ export function StorageProvider({ children }: { children: ReactNode }) {
           await save({ ...stateRef.current, pendingSetup: intent });
           freshIntent = true;
         }
-        if (freshIntent) {
-          await initializeOwnerNamespace(scoped, ownerReservation(owner, intent.nonce));
-        } else {
-          const expected = ownerReservation(owner, intent.nonce);
-          const receipt = { owner, location: scoped.readUrl, ...storageScopes(scoped), markerHash: packHash(expected) };
-          try {
-            await verifyReservationAtBothPaths(scoped, receipt);
-          } catch {
-            // A crash may have left only the durable intent. Initialization is
-            // safe only if the namespace is still empty; its own listing check
-            // refuses to adopt a partially copied or unrelated destination.
-            await initializeOwnerNamespace(scoped, expected);
+        try {
+          if (freshIntent) {
+            await initializeOwnerNamespace(scoped, ownerReservation(owner, intent.nonce));
+          } else {
+            const expected = ownerReservation(owner, intent.nonce);
+            const receipt = { owner, location: scoped.readUrl, ...storageScopes(scoped), markerHash: packHash(expected) };
+            try {
+              await verifyReservationAtBothPaths(scoped, receipt);
+            } catch {
+              // A crash may have left only the durable intent. Initialization is
+              // safe only if the namespace is still empty; its own listing check
+              // refuses to adopt a partially copied or unrelated destination.
+              await initializeOwnerNamespace(scoped, expected);
+            }
           }
+        } catch {
+          throw new DestinationPreflightError();
         }
         return scoped;
       },

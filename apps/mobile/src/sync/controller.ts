@@ -940,7 +940,46 @@ export class SyncController implements StorageMoveHooks {
     return this.exclusive(async () => {
       const engine = await this.engineReady();
       if (!engine.own) throw new Error('sync: no writable own storage to inventory');
-      return engine.own.ownershipInventory(receipt);
+      const inventory = await engine.own.ownershipInventory(receipt);
+      // The recovery-kit object is encrypted to the account's phrase-derived
+      // identity, so OwnSync cannot open it. The app's recoveryCopy provider
+      // returns only bytes sealed for the current certified sharing key. Bind
+      // the listed object to those exact bytes; otherwise it stays protected.
+      try {
+        const recovery = await this.d.recoveryCopy?.(engine.own.sharing);
+        if (!recovery) return inventory;
+        const path = keyPath(engine.own.owner);
+        const stored = await engine.own.storage.get(path, { maxBytes: 4096 });
+        const expectedHash = packHash(fromB64Url(recovery, 'recovery copy'));
+        if (!stored || packHash(stored.data) !== expectedHash ||
+            !inventory.entries.some((entry) => entry.path === path && entry.disposition === 'protected')) {
+          return inventory;
+        }
+        const entries: OwnedInventory['entries'] = inventory.entries.map((entry) =>
+          entry.path === path
+            ? {
+                path,
+                disposition: 'owned',
+                evidence: 'authenticated-record',
+                observedHash: expectedHash,
+                expectedHash,
+                generation: null,
+                safeDelete: false,
+              }
+            : entry,
+        );
+        const currentStatus = entries.every((entry) => entry.disposition === 'owned')
+          ? 'complete'
+          : inventory.currentStatus;
+        return {
+          ...inventory,
+          entries,
+          currentStatus,
+          revision: JSON.stringify({ inventory: inventory.revision, recovery: [path, expectedHash] }),
+        };
+      } catch {
+        return inventory;
+      }
     });
   }
 
