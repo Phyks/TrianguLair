@@ -1338,6 +1338,44 @@ export class SyncController implements StorageMoveHooks {
     return this.wiped ? null : this.engine?.own?.pendingPublicPublication() ?? null;
   }
 
+  pendingPublicOrigins() {
+    return this.wiped ? [] : this.engine?.own?.pendingPublicOrigins() ?? [];
+  }
+
+  publicWriterRisk() {
+    return this.wiped ? null : this.engine?.own?.publicWriterRisk() ?? null;
+  }
+
+  /** Anonymous origin read-back, then publish the verified hash into the signed index. */
+  verifyPublicAction(): Promise<'verified' | 'origin-confirmed'> {
+    return this.exclusive(async () => {
+      const engine = await this.engineReady();
+      if (!engine.own) throw new Error('There is no current public-list action to verify.');
+      // Reconcile after restart or concurrent device publication before using
+      // a locally stored payload as authority.
+      const preflight = await engine.sync({ publish: true, readFriends: false });
+      this.afterPass(engine, preflight, new Set());
+      const action = engine.own.pendingPublicPublication();
+      if (!action || !engine.own) throw new Error('There is no current public-list action to verify.');
+      const result = await engine.own.verifyPendingPublicAction(action.id);
+      if (result === 'verified') {
+        const report = await engine.sync({ publish: true, readFriends: false });
+        this.afterPass(engine, report, new Set());
+        const problem = report.problems.find((p) => p.about === 'own');
+        if (problem) throw new Error(`Public bytes verified, but signed-index publication is pending (${problem.problem.kind}). Retry sync.`);
+      }
+      return result;
+    });
+  }
+
+  verifyOldPublicOrigin(id: string): Promise<'origin-confirmed' | 'uncertain'> {
+    return this.exclusive(async () => {
+      const engine = await this.engineReady();
+      if (!engine.own) throw new Error('No current owner storage.');
+      return engine.own.verifyOldPublicOrigin(id);
+    });
+  }
+
   /**
    * "Keep" on a friend whose storage has not answered for months: their places stay, and the offer
    * comes back only after as long again ("Remove" is `setPolicy(owner, { follow: false })`).
