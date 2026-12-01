@@ -1,7 +1,8 @@
 import ExpoModulesCore
 import UIKit
 
-public final class BackgroundGraceModule: Module {
+// All accesses to `tasks` and `nextID` are serialized on the main queue.
+public final class BackgroundGraceModule: Module, @unchecked Sendable {
   private var tasks: [Int: UIBackgroundTaskIdentifier] = [:]
   private var nextID = 1
 
@@ -41,8 +42,8 @@ public final class BackgroundGraceModule: Module {
       return
     }
 
-    UIApplication.shared.endBackgroundTask(task)
     sendEvent("onExpire", ["id": id])
+    UIApplication.shared.endBackgroundTask(task)
   }
 
   private func finish(_ id: Int) {

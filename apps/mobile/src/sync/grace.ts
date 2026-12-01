@@ -75,6 +75,10 @@ export async function withGrace(native: GraceNative | null, name: string, work: 
     ), expired]);
   } finally {
     removeListener();
-    await native.end(id).catch(() => {});
+    try {
+      await native.end(id);
+    } catch {
+      // Releasing native grace is best-effort; do not mask the sync outcome.
+    }
   }
 }

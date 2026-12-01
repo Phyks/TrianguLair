@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import { withGrace, type GraceNative } from './grace';
 
-function fakeNative(opts: { refuse?: boolean; expireBeforeBeginResolves?: boolean; listenerFailure?: boolean } = {}) {
+function fakeNative(opts: {
+  refuse?: boolean;
+  expireBeforeBeginResolves?: boolean;
+  listenerFailure?: boolean;
+  endFailure?: boolean;
+} = {}) {
   const calls: string[] = [];
   const listeners = new Set<(e: { id: number }) => void>();
   let nextID = 7;
@@ -12,8 +17,10 @@ function fakeNative(opts: { refuse?: boolean; expireBeforeBeginResolves?: boolea
       if (opts.expireBeforeBeginResolves) listeners.forEach((listener) => listener({ id: 7 }));
       return opts.refuse ? 0 : nextID++;
     },
-    end: async (id) => {
+    end: (id) => {
       calls.push(`end ${id}`);
+      if (opts.endFailure) throw new Error('native release failed');
+      return Promise.resolve();
     },
     addListener: (_event, l) => {
       if (opts.listenerFailure) throw new Error('listener unavailable');
@@ -56,6 +63,12 @@ describe('last pass in the iOS grace period (gap #5)', () => {
       throw new Error('synchronous failure');
     });
     expect(out).toBe('done');
+    expect(f.calls.at(-1)).toBe('end 7');
+  });
+
+  it('does not mask the sync outcome if native release fails synchronously', async () => {
+    const f = fakeNative({ endFailure: true });
+    expect(await withGrace(f.native, 'last', async () => {})).toBe('done');
     expect(f.calls.at(-1)).toBe('end 7');
   });
 
