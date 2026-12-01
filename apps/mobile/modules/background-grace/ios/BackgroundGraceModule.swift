@@ -1,10 +1,11 @@
 import ExpoModulesCore
 import UIKit
 
-// All accesses to `tasks` and `nextID` are serialized on the main queue.
+// Expo calls the module from other queues; UIKit and task state belong to the main actor.
 public final class BackgroundGraceModule: Module, @unchecked Sendable {
-  private var tasks: [Int: UIBackgroundTaskIdentifier] = [:]
-  private var nextID = 1
+  @MainActor private var tasks: [Int: UIBackgroundTaskIdentifier] = [:]
+  @MainActor private var nextID = 1
+  @MainActor private var destroyed = false
 
   public func definition() -> ModuleDefinition {
     Name("BackgroundGrace")
@@ -15,6 +16,10 @@ public final class BackgroundGraceModule: Module, @unchecked Sendable {
 
     AsyncFunction("begin") { (name: String, promise: Promise) in
       DispatchQueue.main.async {
+        guard !self.destroyed else {
+          promise.resolve(0)
+          return
+        }
         let id = self.nextID
         self.nextID += 1
 
@@ -37,7 +42,7 @@ public final class BackgroundGraceModule: Module, @unchecked Sendable {
     }
   }
 
-  private func expire(_ id: Int) {
+  @MainActor private func expire(_ id: Int) {
     guard let task = tasks.removeValue(forKey: id) else {
       return
     }
@@ -55,6 +60,7 @@ public final class BackgroundGraceModule: Module, @unchecked Sendable {
 
   private func finishAll() {
     DispatchQueue.main.async {
+      self.destroyed = true
       let activeTasks = Array(self.tasks.values)
       self.tasks.removeAll()
       for task in activeTasks {
