@@ -16,6 +16,7 @@ import { EXAMPLES_WANTED_KEY, exampleOptions } from './examples';
 import { getSetting, setSetting } from './deviceSettings';
 import { openAppStore, type AppStore } from './openStore';
 import { registerBrowserWriterDrain } from './browserWriterDrain';
+import { fenceBrowserWrites } from './browserWriteFence';
 
 export interface DataState {
   store: DataStore;
@@ -36,7 +37,7 @@ export interface DataState {
   flush: () => Promise<void>;
   retryDurability: () => Promise<void>;
   exportSnapshot: () => Uint8Array;
-  quiesceWrites: () => () => void;
+  quiesceWrites: () => Promise<() => void>;
 }
 
 /** Listeners of my own edits (the sync scheduler publishes them, debounced). */
@@ -65,6 +66,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [openAttempt, setOpenAttempt] = useState(0);
   const [version, setVersion] = useState(0);
   const writesQuiesced = useRef(false);
+  const databaseCleanup = useRef<(() => Promise<void>) | null>(null);
   const tRef = useRef(t);
   tRef.current = t;
   const { state: identity, secrets } = useIdentity();
@@ -79,7 +81,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
     setStatus({ kind: 'loading' });
     let cancelled = false;
     let opened: AppStore | null = null;
-    const opening = openAppStore(meId, movedFrom(), secrets);
+    const previousCleanup = databaseCleanup.current;
+    const opening = (previousCleanup ? previousCleanup() : Promise.resolve()).then(() => openAppStore(meId, movedFrom(), secrets));
     const unregisterDrain = registerBrowserWriterDrain('database', async () => {
       const app = opened ?? await opening.catch(() => null);
       if (app?.dispose) await app.dispose();
@@ -136,7 +139,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
       });
     return () => {
       cancelled = true;
-      unregisterDrain();
+      const cleanup = unregisterDrain();
+      // If opening depended on an older failed flush, retain that retryable
+      // cleanup instead of replacing it with this unopened attempt's no-op.
+      if (!previousCleanup || opened) databaseCleanup.current = unregisterDrain;
+      void cleanup.catch((error: unknown) => console.error('Could not drain the previous browser database before replacement', error));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meId, hasSecrets, openAttempt]);
@@ -179,7 +186,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
 
   const value = useMemo<DataState | null>(
-    () => (app ? { store: app.store, repo: app.store.repo, version, persistence: app.persistence, durability, encryption: app.encryption, mutate, refresh, erase: () => app.erase(), flush: () => app.flush(), retryDurability: () => app.retryDurability?.() ?? app.flush(), exportSnapshot: () => app.exportSnapshot?.() ?? (() => { throw new Error('Database export is unavailable'); })(), quiesceWrites: () => { writesQuiesced.current = true; return () => { writesQuiesced.current = false; }; } } : null),
+    () => (app ? { store: app.store, repo: app.store.repo, version, persistence: app.persistence, durability, encryption: app.encryption, mutate, refresh, erase: () => app.erase(), flush: () => app.flush(), retryDurability: () => app.retryDurability?.() ?? app.flush(), exportSnapshot: () => app.exportSnapshot?.() ?? (() => { throw new Error('Database export is unavailable'); })(), quiesceWrites: async () => { writesQuiesced.current = true; try { const release = await fenceBrowserWrites(); return () => { writesQuiesced.current = false; release(); }; } catch (error) { writesQuiesced.current = false; throw error; } } } : null),
     [app, version, durability, mutate, refresh],
   );
 

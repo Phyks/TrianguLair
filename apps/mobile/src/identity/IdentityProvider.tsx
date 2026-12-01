@@ -20,6 +20,7 @@ import { checkStoredIdentity, createIdentity, parseDeviceKeys, parseIdentityReco
 import { encodeRecoveryCopy, parseRecoveryCopy, sealRecoveryCopy } from './recovery';
 import { openSecretStore, type SecretStore } from './secretStore';
 import { registerBrowserWriterDrain } from '../data/browserWriterDrain';
+import { closeBrowserWriterOperations, fenceBrowserWrites, trackBrowserWriterOperation } from '../data/browserWriteFence';
 
 export interface Profile {
   name: string;
@@ -163,9 +164,16 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     const openingStore = openSecretStore();
-    const unregisterDrain = registerBrowserWriterDrain('identity', async () => {
+    const closeSecrets = async () => {
       const store = await openingStore.catch(() => null);
       await store?.dispose?.();
+    };
+    const unregisterDrain = registerBrowserWriterDrain('identity', async () => {
+      await closeBrowserWriterOperations();
+      await closeSecrets();
+    }, async () => {
+      const release = await fenceBrowserWrites();
+      try { await closeSecrets(); } finally { release(); }
     });
     (async () => {
       const store = await openingStore;
@@ -284,7 +292,8 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
   );
 
   const api = useMemo<IdentityApi>(
-    () => ({
+    () => {
+      const raw: IdentityApi = {
       state,
       secrets,
       prepare,
@@ -432,7 +441,16 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
           return false;
         }
       },
-    }),
+      };
+      return new Proxy(raw, {
+        get(target, property, receiver) {
+          const value: unknown = Reflect.get(target, property, receiver);
+          if (typeof value !== 'function') return value;
+          return (...args: unknown[]) =>
+            trackBrowserWriterOperation(() => Reflect.apply(value, target, args));
+        },
+      });
+    },
     [state, secrets, prepare, create, updateRecord],
   );
 

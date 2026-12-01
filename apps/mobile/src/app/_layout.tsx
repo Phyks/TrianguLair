@@ -8,7 +8,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ContactsProvider } from '../contacts/ContactsProvider';
 import { PendingInvitation } from '../contacts/PendingInvitation';
 import { DataProvider } from '../data/DataProvider';
-import { drainBrowserWriters } from '../data/browserWriterDrain';
+import { beginBrowserWriterGeneration, drainBrowserWriters, type BrowserWriterGeneration } from '../data/browserWriterDrain';
 import { ThemeProvider, useIsDark, useUiColors } from '../hooks/useUiColors';
 import { I18nProvider } from '../i18n';
 import { IdentityProvider } from '../identity/IdentityProvider';
@@ -63,10 +63,12 @@ function BrowserWriterGate({ children }: { children: React.ReactNode }) {
       return;
     }
     let release!: () => void;
+    let generation: BrowserWriterGeneration | null = null;
     let active = true;
     const held = new Promise<void>((resolve) => { release = resolve; });
     void locks.request('triangulair:origin-writer', { mode: 'exclusive' }, async () => {
       if (!active) return;
+      generation = beginBrowserWriterGeneration();
       setOwned(true);
       await held;
     }).catch((error: unknown) => {
@@ -76,7 +78,11 @@ function BrowserWriterGate({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
       setOwned(false);
-      void drainBrowserWriters().then(release, (error: unknown) => {
+      if (!generation) {
+        release();
+        return;
+      }
+      void drainBrowserWriters(generation).then(release, (error: unknown) => {
         console.error('Could not drain browser writers; retaining the origin lease', error);
       });
     };

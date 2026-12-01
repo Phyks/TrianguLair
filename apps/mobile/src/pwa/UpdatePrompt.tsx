@@ -48,10 +48,11 @@ export function PwaUpdatePrompt() {
     if (busy) return;
     setBusy(true);
     setError(false);
-    const releaseDataFence = data?.quiesceWrites();
+    let releaseDataFence: (() => void) | undefined;
     let resumeSync = () => {};
     try {
       if (sync) resumeSync = await sync.prepareForUpdate();
+      if (data) releaseDataFence = await data.quiesceWrites();
       if (acceptRisk) exportSnapshot();
       else await data?.flush();
       await applyUpdate();
