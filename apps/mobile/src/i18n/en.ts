@@ -135,6 +135,8 @@ export const en: Messages = {
   'save.sharing': 'Sharing',
 
   'card.title': 'Place',
+  'card.linkUnavailableMessage': 'This place or destination has changed or is already saved. Refresh and try again.',
+  'card.undoUnavailableMessage': 'The place changed after linking, so Undo was cancelled to protect your updates.',
   'card.notFound': 'This place is no longer on this device.',
   'card.myComment': 'My comment',
   'card.inMyPlaces': 'In my places',
