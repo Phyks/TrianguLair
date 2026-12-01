@@ -12,9 +12,10 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Page } from '@playwright/test';
 
-import { autostart, expect, test } from './helpers';
+import { acceptFirstSharingDisclosure, autostart, expect, test } from './helpers';
 
-const DAV = 'http://127.0.0.1:8081';
+const DAV = (process.env['STORAGE_E2E_DAV_URL'] ?? 'http://127.0.0.1:8081').replace(/\/+$/, '');
+const davEndpoint = new URL(DAV);
 const AUTH = 'Basic ' + Buffer.from('alice:s3cret').toString('base64');
 const FRIENDS = 'https://friends.triangulair.test';
 
@@ -45,7 +46,7 @@ test.beforeAll(async () => {
       res.end();
       return;
     }
-    const up = http.request({ host: '127.0.0.1', port: 8081, path: req.url, method: req.method, headers: { ...req.headers, host: '127.0.0.1:8081' } }, (r) => {
+    const up = http.request({ hostname: davEndpoint.hostname, port: davEndpoint.port, path: req.url, method: req.method, headers: { ...req.headers, host: davEndpoint.host } }, (r) => {
       // Apache's redirects (a folder without its trailing slash) name itself: keep them on the proxy,
       // or the browser leaves it and fails on CORS.
       const location = typeof r.headers.location === 'string' ? r.headers.location.replace(DAV, proxyUrl) : undefined;
@@ -67,7 +68,7 @@ test.afterAll(async () => {
 });
 
 test.beforeEach(async ({ page }) => {
-  test.skip(!proxy, 'Apache WebDAV on 127.0.0.1:8081 is not running (packages/storage/scripts/real-servers.sh)');
+  test.skip(!proxy, `Apache WebDAV at ${DAV} is not running`);
   // Friends' read address: anonymous GET on Apache's /pub alias, made readable by any origin.
   await page.route(`${FRIENDS}/**`, async (route) => {
     const url = route.request().url().replace(FRIENDS, DAV);
@@ -124,6 +125,9 @@ async function connect(page: Page, dir: string): Promise<void> {
   await page.getByTestId('storage-connect').click();
   await fillWebDav(page, proxyUrl, dir);
   await expect(page.getByTestId('test-summary')).toContainText('Everything works');
+  await expect(page.getByTestId('first-sharing-disclosure')).toContainText('Existing places already visible to friends will remain visible.');
+  await expect(page.getByTestId('master-go')).toHaveCount(0);
+  await acceptFirstSharingDisclosure(page);
   await page.getByTestId('master-go').click();
   await expect(page.getByTestId('storage-connected-banner')).toBeVisible();
 }
@@ -156,12 +160,14 @@ test('connection test: wrong password, CORS, then a working storage is connected
   await page.getByTestId('field-readUrl').fill(`${FRIENDS}/pub/${dir}/`);
   await page.getByTestId('setup-test').click();
   await expect(page.getByTestId('test-summary')).toContainText('Everything works', { timeout: 30_000 });
+  await expect(page.getByTestId('first-sharing-disclosure')).toBeVisible();
   for (const s of ['reach', 'write', 'publicRead', 'etag', 'certifiable', 'existing']) await expect(page.getByTestId(`step-${s}-ok`)).toBeVisible();
   // No test file left behind.
   const listing = await fetch(`${DAV}/dav/${dir}/`, { method: 'PROPFIND', headers: { authorization: AUTH, depth: '1' } });
   expect(await listing.text()).not.toContain('.triangulair-test-');
   await page.screenshot({ path: 'test-results/storage-test-ok.png', fullPage: true });
 
+  await acceptFirstSharingDisclosure(page);
   await page.getByTestId('master-go').click(); // primary device: no phrase needed
   await expect(page.getByTestId('storage-connected-banner')).toBeVisible();
   await page.getByTestId('storage-done').click();

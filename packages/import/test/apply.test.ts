@@ -33,6 +33,21 @@ function many(n: number): ParseResult {
 }
 
 describe('applyImport', () => {
+  it('uses the selected default only when import visibility is absent', async () => {
+    const store = openStore();
+    const r = many(2);
+    r.places[0] = { ...r.places[0]!, sharing: 'private' };
+    const plan = buildPlan(r, new Map(), store.repo);
+    const report = await applyImport(store, plan, { yieldFn: noYield, sharingDefault: 'friends' });
+    const saves = report.createdPlaceIds.map((id) => store.repo.getMySaveForPlace(id)!);
+    expect(saves.map((save) => save.sharing)).toEqual(['private', 'friends']);
+
+    const store2 = openStore();
+    const privatePlan = buildPlan(many(1), new Map(), store2.repo);
+    const privateReport = await applyImport(store2, privatePlan, { yieldFn: noYield, sharingDefault: 'private' });
+    expect(store2.repo.getMySaveForPlace(privateReport.createdPlaceIds[0]!)?.sharing).toBe('private');
+  });
+
   it('refuses over-budget plans and pre-cancelled writes without touching persistence', async () => {
     const store = openStore();
     const result = many(2);

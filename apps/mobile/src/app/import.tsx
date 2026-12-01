@@ -58,6 +58,7 @@ import { Banner, Button, Pill, SectionTitle, Segmented } from '../components/ui'
 import { APP_VERSION } from '../config';
 import { useData } from '../data/DataProvider';
 import { getSetting, setSetting } from '../data/deviceSettings';
+import { sharingDefault } from '../privacy/sharingPreference';
 import { useTags } from '../data/usePlaces';
 import { useLayout } from '../hooks/useLayout';
 import { useUiColors } from '../hooks/useUiColors';
@@ -76,7 +77,7 @@ type Step =
   | { kind: 'reading' }
   | { kind: 'mapping'; table: CsvTable; mapping: ColumnMapping; fileName: string }
   | { kind: 'matching'; done: number; total: number }
-  | { kind: 'preview'; plan: ImportPlan; group: ItemGroup; fileName: string; offline: boolean }
+  | { kind: 'preview'; plan: ImportPlan; group: ItemGroup; fileName: string; offline: boolean; sharingDefault: 'friends' | 'private' }
   | { kind: 'writing'; done: number; total: number; photos?: boolean }
   | { kind: 'done'; report: ImportReport };
 
@@ -133,7 +134,7 @@ function ImportScreen() {
         if (!active.current || ac.signal.aborted) return;
         const plan = buildPlan(result, matches, repo, { closureSignals });
         const offline = [...matches.values()].some((m) => (m.kind === 'manual' || m.kind === 'unlocated') && m.lookupFailed);
-        setStep({ kind: 'preview', plan, group: firstGroup(plan), fileName, offline });
+        setStep({ kind: 'preview', plan, group: firstGroup(plan), fileName, offline, sharingDefault: sharingDefault() });
       } catch (e) {
         if (active.current) {
           if (!isAbort(e)) setMessage({ tone: 'warning', text: t('import.error.unreadable') });
@@ -204,12 +205,13 @@ function ImportScreen() {
     }
   };
 
-  const confirm = async (plan: ImportPlan) => {
+  const confirm = async (plan: ImportPlan, selectedDefault: 'friends' | 'private') => {
     const ac = new AbortController();
     abort.current = ac;
     setStep({ kind: 'writing', done: 0, total: toWrite(plan) });
     try {
       const report = await applyImport(store, plan, {
+        sharingDefault: selectedDefault,
         signal: ac.signal,
         onProgress: (done, total) => setStep({ kind: 'writing', done, total }),
         // My photos from a TrianguLair archive: checked, stored on this device, uploaded at the next sync.
@@ -328,7 +330,7 @@ function ImportScreen() {
         );
       case 'preview':
         // Downloaded photos go to the photo store: offered only when it is there.
-        return <Preview step={step} setStep={setStep} onConfirm={(p) => void confirm(p)} myTags={myTags} canDownload={!!photos} />;
+        return <Preview step={step} setStep={setStep} onConfirm={(p) => void confirm(p, step.sharingDefault)} myTags={myTags} canDownload={!!photos} />;
       case 'writing':
         return (
           <Busy text={t(step.photos ? 'import.downloadingPhotos' : 'import.writing')}>
@@ -437,6 +439,22 @@ function Preview({
   const remote = remotePhotoCount(plan);
   const app = t(plan.format === 'pindrop' ? 'import.app.pindrop' : 'import.app.mapstr');
   const count = toWrite(plan) + ratingsToFill(plan, repo);
+  const audience = useMemo(() => {
+    let friends = 0, privateCount = 0, inherited = 0;
+    for (const item of plan.items) {
+      if (item.resolution.kind === 'skip' || item.duplicateOf || item.existing && !plan.mergeExisting) continue;
+      const current = item.existing ? repo.getMySaveForPlace(item.existing.placeId) : null;
+      const visibility = current ? current.sharing : item.place.sharing;
+      if (visibility === 'friends') friends++;
+      else if (visibility === 'private') privateCount++;
+      else {
+        inherited++;
+        if (step.sharingDefault === 'private') privateCount++;
+        else friends++;
+      }
+    }
+    return { friends, privateCount, inherited };
+  }, [plan, repo, step.sharingDefault]);
   const shown = groups[step.group];
   const confirmPlan = () => onConfirm(plan);
   return (
@@ -452,6 +470,16 @@ function Preview({
       <Text style={[styles.small, { color: c.textMuted }]} maxFontSizeMultiplier={2} testID="preview-counts">
         {t('import.preview.counts', { created: summary.toCreate, existing: summary.toMerge, duplicates: summary.duplicates })}
       </Text>
+      <View testID="preview-audience" accessibilityLiveRegion="polite">
+        <Text style={[styles.small, { color: c.text }]} maxFontSizeMultiplier={2}>
+          {t('import.preview.audience', { friends: audience.friends, private: audience.privateCount })}
+        </Text>
+        {audience.inherited > 0 && (
+          <Text style={[styles.small, { color: c.textMuted }]} maxFontSizeMultiplier={2}>
+            {t('import.preview.audienceDefault', { count: audience.inherited, audience: t(`sharing.${step.sharingDefault}`) })}
+          </Text>
+        )}
+      </View>
       {step.offline ? <Banner tone="warning">{t('import.offline')}</Banner> : null}
       {warnings.map((w) => (
         <Banner key={w.code} tone={w.code === 'remote-photos' || w.code === 'secret-places' || w.code === 'ratings-out-of-10' ? 'info' : 'warning'} testID={`preview-warning-${w.code}`}>
