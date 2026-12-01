@@ -1,12 +1,10 @@
 /**
- * Suggesting a translation of my comment with my own Ollama server (Settings › Translation), for
- * example a Mac mini at home: `http://mac-mini.local:11434`. The address and the model name are
+ * Suggesting a translation of my comment of my own Ollama server (Settings › Translation).
+ * The address and the model name are
  * kept on this device only (never synced, never published). The text goes to that address and
  * nowhere else; nothing is sent unless I tap "Suggest a translation" (or "Test" in the settings).
  *
- * The web app runs in the browser, so the browser calls the server directly: Ollama must allow the
- * app's origin (`OLLAMA_ORIGINS=https://app.example.org`, see docs), and an app served over https
- * can only call an https address (mixed content), for example through a reverse proxy.
+ * Sending comment text to this server is opt-in. The server address and model are shown in settings.
  *
  * API: `POST /api/generate` with `stream: false` (one JSON answer), a strict translation prompt and
  * temperature 0; `GET /api/tags` for the test (is the model there?).
@@ -24,7 +22,7 @@ export const OLLAMA_TIMEOUT_MS = 90_000;
 export const OLLAMA_TEST_TIMEOUT_MS = 8_000;
 
 /**
- * The base address of an Ollama server as typed (`mac-mini.local:11434` gets `http://`), or null:
+ * The base address of an Ollama server as typed (`ollama.example.org:11434` gets `https://`), or null:
  * only http and https, no user name or password in it, no query or fragment.
  */
 export function normalizeOllamaUrl(input: string): string | null {
@@ -32,11 +30,11 @@ export function normalizeOllamaUrl(input: string): string | null {
   if (!s) return null;
   let u: URL;
   try {
-    u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `http://${s}`);
+    u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`);
   } catch {
     return null;
   }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  if (u.protocol !== 'https:') return null;
   if (u.username || u.password || u.search || u.hash || !u.hostname) return null;
   return u.href.replace(/\/+$/, '');
 }

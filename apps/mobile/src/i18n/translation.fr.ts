@@ -42,7 +42,7 @@ export const translationFr: Messages = {
   'translation.settings.onDeviceYes': 'Ce navigateur traduit sur l’appareil : commentaires et propositions sont traduits ici.',
   'translation.settings.onDeviceNo': 'Ce navigateur ou cette app n’a pas de traduction intégrée sur l’appareil. Mes commentaires indiquent tout de même leur langue, pour que le navigateur des lecteurs puisse les traduire.',
   'translation.settings.ollama': 'Mon serveur Ollama (facultatif)',
-  'translation.settings.ollamaHelp': 'Par exemple un Mac mini à la maison avec Ollama et un petit modèle. Utilisé seulement quand je touche « Proposer une traduction » sur un de mes commentaires. Gardé sur cet appareil seulement.',
+  'translation.settings.ollamaHelp': 'Facultatif : ce commentaire est envoyé au serveur Ollama affiché uniquement si vous demandez ou testez une traduction. Utilisez une adresse HTTPS ; les hôtes sans schéma utilisent HTTPS. Conservé sur cet appareil uniquement.',
   'translation.settings.address': 'Adresse d’Ollama',
   'translation.settings.model': 'Nom du modèle',
   'translation.settings.modelPlaceholder': 'Modèle, par exemple llama3.2:3b',

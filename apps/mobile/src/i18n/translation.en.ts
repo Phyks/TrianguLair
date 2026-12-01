@@ -42,7 +42,7 @@ export const translationEn: Messages = {
   'translation.settings.onDeviceYes': 'This browser translates on the device: comments and suggestions are translated here.',
   'translation.settings.onDeviceNo': 'This browser or app has no built-in translation on the device. My comments still carry their language, so readers’ browsers can translate them.',
   'translation.settings.ollama': 'My Ollama server (optional)',
-  'translation.settings.ollamaHelp': 'For example a Mac mini at home running Ollama with a small model. Used only when I tap “Suggest a translation” on one of my comments. Kept on this device only.',
+  'translation.settings.ollamaHelp': 'Optional: sends this comment to the displayed Ollama server only when you request or test a translation. Use an HTTPS address; bare hosts default to HTTPS. Kept on this device only.',
   'translation.settings.address': 'Ollama address',
   'translation.settings.model': 'Model name',
   'translation.settings.modelPlaceholder': 'Model, for example llama3.2:3b',

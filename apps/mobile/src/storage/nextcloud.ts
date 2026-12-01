@@ -74,6 +74,9 @@ interface Opts {
 }
 
 const fetchOf = (o: Opts): FetchLike => o.fetch ?? ((i, init) => globalThis.fetch(i, init));
+function secureServer(url: string): void {
+  if (new URL(url).protocol !== 'https:') throw new NextcloudError('notNextcloud', 'HTTPS is required; update the saved server address');
+}
 
 /** Base64 of a UTF-8 string without btoa/Buffer (Hermes). */
 function b64(s: string): string {
@@ -123,6 +126,7 @@ function httpUrl(v: unknown): URL | null {
 export async function startLoginFlow(serverInput: string, o: Opts = {}): Promise<LoginFlow> {
   const server = nextcloudBase(serverInput);
   if (!server) throw new NextcloudError('notNextcloud', 'not a server address');
+  secureServer(server);
   const res = await call(fetchOf(o), `${server}/index.php/login/v2`, {
     method: 'POST',
     headers: { 'User-Agent': NEXTCLOUD_CLIENT_NAME, Accept: 'application/json' },
@@ -135,6 +139,7 @@ export async function startLoginFlow(serverInput: string, o: Opts = {}): Promise
   const endpoint = httpUrl(poll?.['endpoint']);
   const token = poll?.['token'];
   if (!login || !endpoint || typeof token !== 'string' || !token) throw new NextcloudError('notNextcloud', 'login/v2: unexpected answer');
+  if (login.protocol !== 'https:' || endpoint.protocol !== 'https:') throw new NextcloudError('notNextcloud', 'HTTPS required for login and poll endpoints');
   // The token only goes back to the server that issued it.
   if (endpoint.origin !== new URL(server).origin) throw new NextcloudError('notNextcloud', 'login/v2: poll endpoint on another server');
   return { loginUrl: login.href, pollEndpoint: endpoint.href, token, server };
@@ -142,6 +147,8 @@ export async function startLoginFlow(serverInput: string, o: Opts = {}): Promise
 
 /** Step 2, once: the credentials when the user has approved, null while they have not (404). */
 export async function pollLoginFlow(flow: LoginFlow, o: Opts = {}): Promise<NextcloudLogin | null> {
+  secureServer(flow.server);
+  if (new URL(flow.pollEndpoint).protocol !== 'https:' || new URL(flow.pollEndpoint).origin !== new URL(flow.server).origin) throw new NextcloudError('notNextcloud', 'unapproved poll endpoint');
   const res = await call(fetchOf(o), flow.pollEndpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
@@ -156,6 +163,7 @@ export async function pollLoginFlow(flow: LoginFlow, o: Opts = {}): Promise<Next
     throw new NextcloudError('notNextcloud', 'login/v2/poll: unexpected answer');
   }
   const announced = httpUrl(body['server']);
+  if (announced && announced.protocol !== 'https:') throw new NextcloudError('notNextcloud', 'HTTPS required for login result');
   const server = (announced && nextcloudBase(announced.href)) || flow.server;
   return { server, loginName, appPassword };
 }
