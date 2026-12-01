@@ -338,6 +338,9 @@ describe('public lists', () => {
     expect(a.engine.own!.index!.seq).toBe(seq);
     const pending = a.engine.own!.pendingPublicPublication()!;
     expect(JSON.parse(new TextDecoder().decode(pending.bytes)).triangulair.lists).toHaveLength(2);
+    // Export may escape without an upload receipt, so later audience edits
+    // must not expose the stale payload again.
+    a.engine.own!.exportPendingPublicFile(pending.id);
     // Fresh state-store handle sees the durable metadata and bytes after restart.
     const restartedState = new SqliteStateStore(a.driver);
     expect(restartedState.get('own:public-pending')).toBeDefined();
@@ -364,7 +367,8 @@ describe('public lists', () => {
     a.store.addToList(list, 'osm:node/93');
     await a.engine.sync();
     const action = a.engine.own!.pendingPublicPublication()!;
-    await a.user.storage.put(action.path, action.bytes);
+    const escaped = a.engine.own!.exportPendingPublicFile(action.id);
+    await a.user.storage.put(action.path, escaped);
     const fetcher: typeof fetch = async () => {
       a.store.updateList(list, { visibility: 'link' });
       return new Response(Buffer.from(action.bytes), { status: 200 });
@@ -375,6 +379,26 @@ describe('public lists', () => {
     expect(withdrawal.action).toBe('withdraw');
     expect(withdrawal.bytes).toHaveLength(0);
     expect(withdrawal.url).toBe(action.url);
+  });
+
+  it('refuses to sign after another publication advances the owner index during anonymous verification', async () => {
+    const w = new World();
+    const a = addDevice(w, makeUser(w, 'revision-public'));
+    a.store.putSave({ place: point(96, 'Public entry') });
+    a.store.putSave({ place: point(97, 'Private entry'), comment: 'private' });
+    const list = a.store.createList({ name: 'Public', kind: 'manual', visibility: 'public' });
+    a.store.addToList(list, 'osm:node/96');
+    await a.engine.sync();
+    const pending = a.engine.own!.pendingPublicPublication()!;
+    const bytes = a.engine.own!.exportPendingPublicFile(pending.id);
+    await a.user.storage.put(pending.path, bytes);
+    const fetcher: typeof fetch = async () => {
+      a.store.updateSave('osm:node/97', { comment: 'private edit during readback' });
+      await a.engine.sync();
+      return new Response(Buffer.from(bytes), { status: 200 });
+    };
+    await expect(a.engine.own!.verifyPendingPublicAction(pending.id, fetcher)).rejects.toThrow(/index changed/);
+    expect(a.engine.own!.index!.public).toBeUndefined();
   });
 
   it('cancels an unexposed public export when made private before its first upload', async () => {
@@ -390,6 +414,23 @@ describe('public lists', () => {
     expect(await a.user.storage.get('public/lists.geojson')).toBeNull();
   });
 
+  it('does not retarget a legacy unbound export after upgrade', async () => {
+    const w = new World();
+    const a = addDevice(w, makeUser(w, 'legacy-public'));
+    a.store.putSave({ place: point(95, 'Public entry') });
+    const list = a.store.createList({ name: 'Legacy', kind: 'manual', visibility: 'public' });
+    a.store.addToList(list, 'osm:node/95');
+    await a.engine.sync();
+    const oldBytes = new TextEncoder().encode('legacy payload not bound to a known origin');
+    a.state.setBytes('own:public-pending:bytes', oldBytes);
+    a.state.set('own:public-pending', { action: 'publish', hash: 'unknown-old-hash', path: 'public/lists.geojson', state: 'action-required' });
+    await a.engine.sync();
+    const current = a.engine.own!.pendingPublicPublication()!;
+    expect(current.url).toBe('https://legacy-public.example/tl/public/lists.geojson');
+    expect(current.bytes).not.toEqual(oldBytes);
+    expect(a.engine.own!.pendingPublicOrigins()).toContainEqual(expect.objectContaining({ url: null, state: 'uncertain' }));
+  });
+
   it('keeps an exposed old-location withdrawal separate from the new location after a move', async () => {
     const w = new World();
     const a = addDevice(w, makeUser(w, 'moving-public'));
@@ -398,6 +439,7 @@ describe('public lists', () => {
     a.store.addToList(list, 'osm:node/94');
     await a.engine.sync();
     const previous = a.engine.own!.pendingPublicPublication()!;
+    await completeManualPublicAction(a);
     const nextLocation = 'https://moving-public-next.example/tl/';
     const nextStorage = new MemoryAdapter({ publicBaseUrl: nextLocation });
     w.storages.set(nextLocation, nextStorage);

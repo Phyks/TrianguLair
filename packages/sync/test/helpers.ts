@@ -71,7 +71,8 @@ export async function completeManualPublicAction(d: Device): Promise<void> {
   const action = own?.pendingPublicPublication();
   if (!own || !action) return;
   if (action.action === 'publish') {
-    await d.user.storage.put(action.path, action.bytes, { contentType: 'application/geo+json' });
+    const bytes = own.exportPendingPublicFile(action.id);
+    await d.user.storage.put(action.path, bytes, { contentType: 'application/geo+json' });
   } else if (action.action === 'withdraw') {
     await d.user.storage.delete(action.path);
   } else {

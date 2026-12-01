@@ -1342,6 +1342,12 @@ export class SyncController implements StorageMoveHooks {
     return this.wiped ? [] : this.engine?.own?.pendingPublicOrigins() ?? [];
   }
 
+  async exportPendingPublicFile(id: string): Promise<Uint8Array> {
+    const engine = await this.engineReady();
+    if (!engine.own) throw new Error('No current owner storage.');
+    return engine.own.exportPendingPublicFile(id);
+  }
+
   publicWriterRisk() {
     return this.wiped ? null : this.engine?.own?.publicWriterRisk() ?? null;
   }

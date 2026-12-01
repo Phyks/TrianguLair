@@ -12,6 +12,7 @@ import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { DataGate } from '../components/DataGate';
+import { saveExportFile } from '../importExport/files';
 import { ScreenHeader } from '../components/ScreenHeader';
 import { Banner, Button, SectionTitle } from '../components/ui';
 import { useLayout } from '../hooks/useLayout';
@@ -38,6 +39,7 @@ function SyncScreen() {
   const [space, setSpace] = useState<SpaceUsed | null>(null);
   const [publicVerifyBusy, setPublicVerifyBusy] = useState(false);
   const [publicVerifyError, setPublicVerifyError] = useState<string | null>(null);
+  const [publicExportBusy, setPublicExportBusy] = useState(false);
   const [originCheckBusy, setOriginCheckBusy] = useState<string | null>(null);
   const [, setOriginRevision] = useState(0);
   // "Sync now" waits for its pass (and the one queued after it, if any) before it can be pressed again.
@@ -107,10 +109,11 @@ function SyncScreen() {
                   <Text style={[styles.muted, { color: c.text }]} selectable maxFontSizeMultiplier={2}>
                     {t('sync.public.instructions', { path: publicAction.path, url: publicAction.url ?? t('sync.public.noUrl') })}
                   </Text>
+                  {!publicAction.url && <Banner tone="warning">{t('sync.public.noCertifiedUrl')}</Banner>}
                   {publicAction.state === 'origin-confirmed' && (
                     <Banner tone="warning">{t('sync.public.originConfirmed')}</Banner>
                   )}
-                  {publicAction.state !== 'uncertain' && publicAction.state !== 'origin-confirmed' && (
+                  {publicAction.url && publicAction.state !== 'uncertain' && publicAction.state !== 'origin-confirmed' && (
                     <Button
                       kind="primary"
                       label={publicVerifyBusy ? t('sync.public.verifying') : t('sync.public.verify')}
@@ -128,9 +131,20 @@ function SyncScreen() {
                   )}
                   {publicVerifyError && <Text style={{ color: c.danger }} testID="sync-public-verify-error">{publicVerifyError}</Text>}
                   {publicAction.action === 'publish' && publicAction.bytes.length > 0 && (
-                    <Text style={[styles.muted, { color: c.textMuted, fontSize: 12 }]} selectable testID="sync-public-export">
-                      {new TextDecoder().decode(publicAction.bytes)}
-                    </Text>
+                    <Button
+                      kind="secondary"
+                      label={publicExportBusy ? t('sync.public.exporting') : t('sync.public.export')}
+                      disabled={publicExportBusy}
+                      testID="sync-public-export"
+                      onPress={() => {
+                        if (!ctl) return;
+                        setPublicExportBusy(true);
+                        void ctl.exportPendingPublicFile(publicAction.id)
+                          .then((bytes) => saveExportFile('public-lists.geojson', bytes, 'application/geo+json', t('sync.public.exportTitle')))
+                          .catch((e: unknown) => setPublicVerifyError(e instanceof Error ? e.message : t('sync.public.verifyFailed')))
+                          .finally(() => setPublicExportBusy(false));
+                      }}
+                    />
                   )}
                   {publicAction.action === 'withdraw' && (
                     <Text style={[styles.muted, { color: c.text }]} selectable maxFontSizeMultiplier={2}>{t('sync.public.withdrawSteps')}</Text>
