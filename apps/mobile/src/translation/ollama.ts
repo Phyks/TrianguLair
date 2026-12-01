@@ -82,7 +82,7 @@ export function translationPrompt(source: string, target: string): string {
   ].join(' ');
 }
 
-export type OllamaProblem = 'address' | 'unreachable' | 'timeout' | 'http' | 'model' | 'empty';
+export type OllamaProblem = 'address' | 'unreachable' | 'timeout' | 'http' | 'model' | 'empty' | 'unsupported';
 
 export class OllamaError extends Error {
   constructor(readonly problem: OllamaProblem, readonly status?: number) {
@@ -92,6 +92,7 @@ export class OllamaError extends Error {
 }
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
+const nativeFetch: Fetch = (u, i) => fetch(u, i);
 
 async function call(url: string, init: RequestInit, timeoutMs: number, signal: AbortSignal | undefined, fetchFn: Fetch): Promise<Response> {
   const ctrl = new AbortController();
@@ -99,10 +100,27 @@ async function call(url: string, init: RequestInit, timeoutMs: number, signal: A
   const onAbort = () => ctrl.abort();
   signal?.addEventListener('abort', onAbort);
   try {
-    // No cookies or credentials of any kind: the server needs none.
-    return await fetchFn(url, { ...init, signal: ctrl.signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+    // Native fetch does not guarantee no-follow behavior; refuse before sending private text.
+    const testInjection = fetchFn !== nativeFetch && typeof process !== 'undefined' && process.env.NODE_ENV === 'test';
+    if (typeof document === 'undefined' && !testInjection) throw new OllamaError('unsupported');
+    const target = new URL(url);
+    if (target.protocol !== 'https:') throw new OllamaError('address');
+    const res = await fetchFn(url, { ...init, signal: ctrl.signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'manual' });
+    if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new OllamaError('unreachable');
+    }
+    if (res.url) {
+      const final = new URL(res.url);
+      if (final.protocol !== 'https:' || final.origin !== target.origin) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new OllamaError('unreachable');
+      }
+    }
+    return res;
   } catch (e) {
     if (signal?.aborted) throw e;
+    if (e instanceof OllamaError) throw e;
     throw new OllamaError(ctrl.signal.aborted ? 'timeout' : 'unreachable');
   } finally {
     clearTimeout(timer);
@@ -143,7 +161,7 @@ export async function ollamaTranslate(
     },
     opts.timeoutMs ?? OLLAMA_TIMEOUT_MS,
     opts.signal,
-    opts.fetch ?? ((u, i) => fetch(u, i)),
+    opts.fetch ?? nativeFetch,
   );
   if (res.status === 404) throw new OllamaError('model', 404);
   if (!res.ok) throw new OllamaError('http', res.status);
@@ -164,7 +182,7 @@ export async function ollamaTest(config: OllamaConfig, opts: { fetch?: Fetch; ti
   const base = normalizeOllamaUrl(config.url);
   if (!base || !isModelName(config.model)) return { ok: false, problem: 'address' };
   try {
-    const res = await call(`${base}/api/tags`, { method: 'GET' }, opts.timeoutMs ?? OLLAMA_TEST_TIMEOUT_MS, undefined, opts.fetch ?? ((u, i) => fetch(u, i)));
+    const res = await call(`${base}/api/tags`, { method: 'GET' }, opts.timeoutMs ?? OLLAMA_TEST_TIMEOUT_MS, undefined, opts.fetch ?? nativeFetch);
     if (!res.ok) return { ok: false, problem: 'http' };
     const body = (await res.json()) as { models?: { name?: unknown; model?: unknown }[] };
     const want = config.model.trim();

@@ -388,6 +388,14 @@ export function writeAddressOf(c: StorageConfig): string | null {
   return null;
 }
 
+/** Whether a persisted endpoint must be corrected before any authenticated request. */
+export function configTransportProblem(c: StorageConfig): 'read' | 'write' | null {
+  if (readUrlProblem(c.readUrl)) return 'read';
+  if (c.kind === 'webdav' && parseUrl(c.url)?.protocol !== 'https:') return 'write';
+  if (c.kind === 's3' && parseUrl(c.endpoint)?.protocol !== 'https:') return 'write';
+  return null;
+}
+
 /** Two configs point at the same place (moving to it would copy a folder onto itself). */
 export function sameStorage(a: StorageConfig, b: StorageConfig): boolean {
   if (a.kind !== b.kind) return a.readUrl === b.readUrl;
@@ -418,12 +426,8 @@ export function parseConfig(v: unknown): StorageConfig {
   if (!v || typeof v !== 'object') throw new Error('storage config: not an object');
   const o = v as Record<string, unknown>;
   const readUrl = str(o, 'readUrl');
-  const secure = (url: string, field: string) => {
-    const u = parseUrl(url);
-    if (!u || u.protocol !== 'https:' || u.username || u.password) throw new Error(`storage config: insecure ${field}; reconnect using HTTPS`);
-    return url;
-  };
-  secure(readUrl, 'readUrl');
+  // Persisted insecure settings remain editable and recoverable. Request
+  // eligibility is checked by configTransportProblem at the transport edge.
   if (o['kind'] === 'https') return { kind: 'https', readUrl };
   const conditionalWrites = o['conditionalWrites'] !== false;
   if (o['kind'] === 'webdav') {
@@ -433,7 +437,7 @@ export function parseConfig(v: unknown): StorageConfig {
     return {
       kind: 'webdav',
       flavor: o['flavor'] === 'nextcloud' ? 'nextcloud' : 'generic',
-      url: secure(str(o, 'url'), 'writeUrl'),
+      url: str(o, 'url'),
       username: str(o, 'username'),
       password: str(o, 'password'),
       readUrl: shareRead ?? readUrl,
@@ -446,7 +450,7 @@ export function parseConfig(v: unknown): StorageConfig {
   if (o['kind'] === 's3') {
     return {
       kind: 's3',
-      endpoint: secure(str(o, 'endpoint'), 'writeUrl'),
+      endpoint: str(o, 'endpoint'),
       bucket: str(o, 'bucket'),
       region: str(o, 'region'),
       accessKeyId: str(o, 'accessKeyId'),

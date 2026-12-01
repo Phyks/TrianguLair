@@ -73,7 +73,11 @@ interface Opts {
   fetch?: FetchLike;
 }
 
-const fetchOf = (o: Opts): FetchLike => o.fetch ?? ((i, init) => globalThis.fetch(i, init));
+const fetchOf = (o: Opts): FetchLike => (i, init) => {
+  const testInjection = !!o.fetch && typeof process !== 'undefined' && process.env.NODE_ENV === 'test';
+  if (typeof document === 'undefined' && !testInjection) throw new NextcloudError('failed', 'Secure redirect handling is unsupported on this native runtime');
+  return (o.fetch ?? globalThis.fetch)(i, init);
+};
 function secureServer(url: string): void {
   if (new URL(url).protocol !== 'https:') throw new NextcloudError('notNextcloud', 'HTTPS is required; update the saved server address');
 }
@@ -96,8 +100,23 @@ function basic(c: Creds): string {
 
 async function call(f: FetchLike, url: string, init: RequestInit): Promise<Response> {
   try {
-    return await f(url, init);
+    const target = new URL(url);
+    if (target.protocol !== 'https:' || target.username || target.password) throw new NextcloudError('notNextcloud', 'HTTPS is required; update the saved server address');
+    const res = await f(url, { ...init, redirect: 'manual' });
+    if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new NextcloudError('notNextcloud', 'Nextcloud redirect refused; update the server address');
+    }
+    if (res.url) {
+      const final = new URL(res.url);
+      if (final.protocol !== 'https:' || final.origin !== target.origin) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new NextcloudError('notNextcloud', 'Nextcloud response origin changed');
+      }
+    }
+    return res;
   } catch (e) {
+    if (e instanceof NextcloudError) throw e;
     throw new NextcloudError('unreachable', `${init.method ?? 'GET'} ${url}: ${(e as Error)?.message ?? e}`);
   }
 }
@@ -139,7 +158,7 @@ export async function startLoginFlow(serverInput: string, o: Opts = {}): Promise
   const endpoint = httpUrl(poll?.['endpoint']);
   const token = poll?.['token'];
   if (!login || !endpoint || typeof token !== 'string' || !token) throw new NextcloudError('notNextcloud', 'login/v2: unexpected answer');
-  if (login.protocol !== 'https:' || endpoint.protocol !== 'https:') throw new NextcloudError('notNextcloud', 'HTTPS required for login and poll endpoints');
+  if (login.protocol !== 'https:' || endpoint.protocol !== 'https:' || login.origin !== new URL(server).origin) throw new NextcloudError('notNextcloud', 'login and poll endpoints must remain on the configured HTTPS origin');
   // The token only goes back to the server that issued it.
   if (endpoint.origin !== new URL(server).origin) throw new NextcloudError('notNextcloud', 'login/v2: poll endpoint on another server');
   return { loginUrl: login.href, pollEndpoint: endpoint.href, token, server };
@@ -163,7 +182,7 @@ export async function pollLoginFlow(flow: LoginFlow, o: Opts = {}): Promise<Next
     throw new NextcloudError('notNextcloud', 'login/v2/poll: unexpected answer');
   }
   const announced = httpUrl(body['server']);
-  if (announced && announced.protocol !== 'https:') throw new NextcloudError('notNextcloud', 'HTTPS required for login result');
+  if (announced && (announced.protocol !== 'https:' || announced.origin !== new URL(flow.server).origin)) throw new NextcloudError('notNextcloud', 'login result announced an unapproved server origin');
   const server = (announced && nextcloudBase(announced.href)) || flow.server;
   return { server, loginName, appPassword };
 }
@@ -240,11 +259,11 @@ const SHARES = '/ocs/v2.php/apps/files_sharing/api/v1/shares';
 const PUBLIC_LINK = 3;
 const READ = 1;
 
-function asShare(v: unknown, created: boolean): PublicShare | null {
+function asShare(v: unknown, created: boolean, origin: string): PublicShare | null {
   const s = v as Record<string, unknown> | undefined;
   const url = httpUrl(s?.['url']);
   const token = s?.['token'];
-  if (!url || typeof token !== 'string' || !token) return null;
+  if (!url || url.protocol !== 'https:' || url.origin !== origin || typeof token !== 'string' || !token) return null;
   const exp = s?.['expiration'];
   return { url: url.href, token, created, expiration: typeof exp === 'string' && exp ? exp : null };
 }
@@ -267,7 +286,7 @@ export async function ensurePublicShare(server: string, userId: string, c: Creds
     const data = ocsData(await json(list, 'shares'));
     for (const s of Array.isArray(data) ? (data as Record<string, unknown>[]) : []) {
       if (Number(s['share_type']) === PUBLIC_LINK && Number(s['permissions']) === READ && !s['password'] && !s['share_with']) {
-        const found = asShare(s, false);
+        const found = asShare(s, false, new URL(server).origin);
         if (found) return found;
       }
     }
@@ -289,7 +308,7 @@ export async function ensurePublicShare(server: string, userId: string, c: Creds
     const problem: NextcloudProblem = /password/i.test(msg) ? 'passwordRequired' : res.status === 403 ? 'sharingDisabled' : 'failed';
     throw new NextcloudError(problem, `create share: HTTP ${res.status} ${msg}`.trim(), res.status);
   }
-  const made = asShare(ocsData(await json(res, 'create share')), true);
+  const made = asShare(ocsData(await json(res, 'create share')), true, new URL(server).origin);
   if (!made) throw new NextcloudError('notNextcloud', 'create share: unexpected answer');
   return made;
 }

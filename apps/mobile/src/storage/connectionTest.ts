@@ -21,7 +21,7 @@
  */
 import { AuthError, NetworkError, StorageError, probeConditionalWrites, type FetchLike, type StorageAdapter } from '@triangulair/storage';
 
-import { readAdapter, writeAdapter } from './adapters';
+import { readAdapter, secureFetch, writeAdapter } from './adapters';
 import { readUrlProblem, type StorageConfig } from './config';
 import { readCorsHeaders, s3CorsRules, s3PublicReadPolicy, webDavCorsApache, webDavCorsNginx } from './fixes';
 
@@ -135,7 +135,7 @@ function notPublicFixes(c: StorageConfig): Fix[] {
 
 /** Runs every step; never throws (an unexpected error becomes a failed step). */
 export async function runConnectionTest(config: StorageConfig, opts: TestOptions): Promise<TestReport> {
-  const fetchFn: FetchLike = opts.fetch ?? ((i, init) => globalThis.fetch(i, init));
+  const fetchFn: FetchLike = secureFetch(opts.fetch ?? ((i, init) => globalThis.fetch(i, init)), !!opts.fetch);
   const web = opts.platform === 'web';
   const origin = opts.origin ?? null;
   const r = opts.random ?? rand;

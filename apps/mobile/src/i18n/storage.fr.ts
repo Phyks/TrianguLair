@@ -140,6 +140,7 @@ export const storageFr: Messages = {
   'storage.problem.urlCredentials': 'Mettez l’utilisateur et le mot de passe dans leurs champs, pas dans l’adresse.',
   'storage.problem.httpLocal': 'Cette adresse utilise HTTP non sécurisé. Modifiez-la en HTTPS avant de vous reconnecter ; les réglages enregistrés sont conservés pour correction.',
   'storage.problem.httpPublic': 'Cette adresse utilise HTTP non sécurisé. Modifiez-la en HTTPS avant de vous reconnecter ; les réglages enregistrés sont conservés pour correction.',
+  'storage.reconnectHttps': 'Ce stockage HTTP est conservé pour correction, mais ne peut pas être testé ni synchronisé. Modifiez ses réglages et reconnectez-vous en HTTPS.',
   'storage.problem.readUrlRequired': 'Vos amis ont besoin d’une adresse HTTPS pour lire vos lieux.',
   'storage.problem.shareLinkInvalid': 'Ce n’est pas un lien de partage Nextcloud (…/s/…).',
   'storage.problem.readUrlInvalid': 'Ce n’est pas une adresse web.',

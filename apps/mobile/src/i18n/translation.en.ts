@@ -37,6 +37,7 @@ export const translationEn: Messages = {
   'translation.ollama.http': 'The server answered with an error.',
   'translation.ollama.model': 'The server does not have this model (ollama pull <model>).',
   'translation.ollama.empty': 'The server gave an empty answer.',
+  'translation.ollama.unsupported': 'This device cannot guarantee that redirects are stopped before private text is sent. No request was sent.',
   'translation.settings.title': 'Translation',
   'translation.settings.intro': 'I can add versions of my comments in other languages, and readers can translate comments. Translation runs on this device or on my own server, never on a translation service.',
   'translation.settings.onDeviceYes': 'This browser translates on the device: comments and suggestions are translated here.',

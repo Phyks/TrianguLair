@@ -140,6 +140,7 @@ export const storageEn: Messages = {
   'storage.problem.urlCredentials': 'Put the user name and password in their own fields, not in the address.',
   'storage.problem.httpLocal': 'This address uses insecure HTTP. Update it to HTTPS before reconnecting; saved settings are retained for correction.',
   'storage.problem.httpPublic': 'This address uses insecure HTTP. Update it to HTTPS before reconnecting; saved settings are retained for correction.',
+  'storage.reconnectHttps': 'This saved storage uses HTTP and is retained for correction, but cannot be tested or synced. Edit the settings and reconnect with HTTPS.',
   'storage.problem.readUrlRequired': 'Your friends need an HTTPS address to read your places.',
   'storage.problem.shareLinkInvalid': 'This is not a Nextcloud share link (…/s/…).',
   'storage.problem.readUrlInvalid': 'Not a web address.',

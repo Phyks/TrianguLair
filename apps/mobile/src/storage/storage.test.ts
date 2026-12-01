@@ -95,10 +95,10 @@ describe('validation', () => {
     expect(email.problems).toEqual([{ field: 'ncUser', code: 'ncUserEmail', level: 'warning' }]);
   });
 
-  it('generic WebDAV over http on a LAN: warning only; read address still https', () => {
+  it('generic WebDAV over http on a LAN: blocked pending HTTPS correction', () => {
     const { config, problems } = buildConfig(draft({ choice: 'webdav', davUrl: 'http://192.168.1.10/dav/places', davUser: 'me', davPassword: 'pw', readUrl: 'https://places.example.org/' }));
-    expect(problems).toEqual([{ field: 'davUrl', code: 'httpLocal', level: 'warning' }]);
-    expect(config).toMatchObject({ kind: 'webdav', flavor: 'generic', url: 'http://192.168.1.10/dav/places/' });
+    expect(problems).toEqual([{ field: 'davUrl', code: 'httpLocal', level: 'error' }]);
+    expect(config).toBeNull();
     expect(buildConfig(draft({ choice: 'webdav', davUrl: 'https://u:p@x.org/', davUser: 'a', davPassword: 'b', readUrl: 'https://x.org/p/' })).problems[0]?.code).toBe('urlCredentials');
     expect(buildConfig(draft({ choice: 'webdav', davUrl: 'https://x.org/', davUser: 'a', davPassword: 'b', readUrl: 'http://x.org/p/' })).problems).toEqual([{ field: 'readUrl', code: 'readUrlHttp', level: 'error' }]);
   });

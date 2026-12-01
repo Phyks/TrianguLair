@@ -37,6 +37,7 @@ export const translationFr: Messages = {
   'translation.ollama.http': 'Le serveur a répondu par une erreur.',
   'translation.ollama.model': 'Le serveur n’a pas ce modèle (ollama pull <modèle>).',
   'translation.ollama.empty': 'Le serveur a donné une réponse vide.',
+  'translation.ollama.unsupported': 'Cet appareil ne peut pas garantir l’arrêt des redirections avant l’envoi du texte privé. Aucune requête n’a été envoyée.',
   'translation.settings.title': 'Traduction',
   'translation.settings.intro': 'Je peux ajouter des versions de mes commentaires dans d’autres langues, et les lecteurs peuvent traduire les commentaires. La traduction se fait sur cet appareil ou sur mon propre serveur, jamais par un service de traduction.',
   'translation.settings.onDeviceYes': 'Ce navigateur traduit sur l’appareil : commentaires et propositions sont traduits ici.',
