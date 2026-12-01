@@ -1,7 +1,7 @@
 import '../polyfills';
 import { Platform, Text, View } from 'react-native';
 import { useEffect, useState } from 'react';
-import { Stack } from 'expo-router';
+import { Stack, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -96,6 +96,11 @@ function BrowserWriterGate({ children }: { children: React.ReactNode }) {
 }
 
 export default function RootLayout() {
+  const pathname = usePathname();
+  const NATIVE_BENCHMARK =
+    Platform.OS !== 'web' &&
+    process.env.EXPO_PUBLIC_TL_MAP_BENCHMARK === '1' &&
+    pathname === '/benchmark/map';
   if (PUBLIC_PAGE) {
     return (
       <SafeAreaProvider>
@@ -103,6 +108,19 @@ export default function RootLayout() {
           <ThemeProvider>
             <ThemedStack />
             <PwaUpdatePrompt />
+          </ThemeProvider>
+        </I18nProvider>
+      </SafeAreaProvider>
+    );
+  }
+  if (NATIVE_BENCHMARK) {
+    // The opt-in benchmark owns an in-memory database. Do not mount identity,
+    // persistent data, storage, or sync providers beside it.
+    return (
+      <SafeAreaProvider>
+        <I18nProvider>
+          <ThemeProvider>
+            <ThemedStack />
           </ThemeProvider>
         </I18nProvider>
       </SafeAreaProvider>

@@ -14,6 +14,7 @@ import { baseMapEn } from './baseMap.en';
 import { viewerEn } from './viewer.en';
 import { translationEn } from './translation.en';
 import { searchEn } from './search.en';
+import { mapBenchmarkEn } from './mapBenchmark.en';
 
 /** English (reference dictionary: every key exists here). */
 export const en: Messages = {
@@ -40,6 +41,7 @@ export const en: Messages = {
   ...viewerEn,
   ...translationEn,
   ...searchEn,
+  ...mapBenchmarkEn,
 
   'common.back': 'Back',
   'common.cancel': 'Cancel',
