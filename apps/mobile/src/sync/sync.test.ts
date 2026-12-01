@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import initSqlJs from 'sql.js';
 import {
   devicePublicKeys,
@@ -77,6 +77,16 @@ function makeUser(name: string, extra: Partial<ControllerDeps> = {}): User {
   const u = {
     name, created, sharingKey: rot.sealedForThisDevice, syncKeys: null, location, storage, config: cfg(location), redirects: [], republishPending: false, store, wiped: [], data: 0,
   } as unknown as User;
+  const publicFetch: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    for (const [base, adapter] of world) {
+      if (!url.href.startsWith(base)) continue;
+      const path = decodeURIComponent(url.href.slice(base.length));
+      const body = await adapter.get(path);
+      return body ? new Response(Buffer.from(body.data), { status: 200 }) : new Response(null, { status: 404 });
+    }
+    return new Response(null, { status: 404 });
+  };
   const access: StorageAccess = {
     config: () => u.config,
     writeAdapter: () => u.storage,
@@ -95,6 +105,7 @@ function makeUser(name: string, extra: Partial<ControllerDeps> = {}): User {
     saveKeys: async () => {},
     access,
     readAdapter,
+    publicFetch,
     wipe: {
       secrets: async () => void u.wiped.push('secrets'),
       data: async () => {
@@ -591,6 +602,11 @@ describe('SyncController: shared lists (T-211, T-212)', () => {
     expect(ben.ctl.friendLists()).toMatchObject([{ owner: anna.created.record.owner, lists: [{ id: list, name: 'Weekend', items: ['osm:node/1'] }] }]);
 
     await anna.ctl.setListVisibility(list, 'public');
+    expect(anna.ctl.publicList(list)).toBeNull(); // no public URL before origin read-back and signed-index commit
+    const action = anna.ctl.pendingPublicPublication()!;
+    const bytes = await anna.ctl.exportPendingPublicFile(action.id);
+    await anna.storage.put(action.path, bytes, { contentType: 'application/geo+json' });
+    await anna.ctl.verifyPublicAction();
     const pub = anna.ctl.publicList(list)!;
     expect(pub.file).toBe(`${anna.location}public/lists.geojson`);
     const g = await anna.storage.get('public/lists.geojson');

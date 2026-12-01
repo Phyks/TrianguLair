@@ -138,6 +138,8 @@ export interface ControllerDeps {
    * changed on another device after a declaration of loss). The app stores them and rebuilds.
    */
   onStorageValue?(config: unknown): Promise<void>;
+  /** Anonymous public-origin fetch, injectable for deterministic publication verification. */
+  publicFetch?: typeof fetch;
   timers?: Timers;
   now?: () => number;
   intervalMs?: number;
@@ -285,6 +287,7 @@ export class SyncController implements StorageMoveHooks {
       device: k.device,
       ...(write && { storage: write }),
       readAdapter: (loc) => this.readAdapter(loc),
+      ...(this.d.publicFetch && { publicFetch: this.d.publicFetch }),
       online: () => this.online,
       friendKeys: (owner) => this.keysFor(owner),
       media: this.media,
@@ -1072,6 +1075,8 @@ export class SyncController implements StorageMoveHooks {
 
   /** The fragment of a public list's link (followed in the app), and its file for uMap. */
   publicList(listId: string): { fragment: string; file: string } | null {
+    const list = this.d.store.repo.getList(listId);
+    if (!list || list.visibility !== 'public' || !this.engine?.own?.publicPublicationConfirmed()) return null;
     const owner = this.owner();
     const location = this.readAddress();
     if (!owner || !location) return null;
@@ -1365,10 +1370,14 @@ export class SyncController implements StorageMoveHooks {
       if (!action || !engine.own) throw new Error('There is no current public-list action to verify.');
       const result = await engine.own.verifyPendingPublicAction(action.id);
       if (result === 'verified') {
+        const expectedHash = action.hash;
         const report = await engine.sync({ publish: true, readFriends: false });
         this.afterPass(engine, report, new Set());
         const problem = report.problems.find((p) => p.about === 'own');
         if (problem) throw new Error(`Public bytes verified, but signed-index publication is pending (${problem.problem.kind}). Retry sync.`);
+        if (!expectedHash || engine.own.index?.public?.hash !== expectedHash || !engine.own.publicPublicationConfirmed()) {
+          throw new Error('Public origin was read back, but the signed index does not yet commit the current desired hash. Retry verification.');
+        }
       }
       return result;
     });

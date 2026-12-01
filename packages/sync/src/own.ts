@@ -314,6 +314,10 @@ function certifiedPublicUrl(location: string): string | null {
   }
 }
 
+function signedIndexDigest(index: SignedIndex): string {
+  return packHash(utf8(serialize(index)));
+}
+
 function isJson(text: string): boolean {
   try {
     JSON.parse(text);
@@ -391,6 +395,18 @@ export class OwnSync {
   /** The last verified index of mine on the storage (null before the first publication). */
   get index(): SignedIndex | null {
     return this.current?.rolledBack || this.current?.forked ? null : (this.current?.index ?? null);
+  }
+
+  /** True only when the current local audience matches a manually read-back, committed index reference. */
+  publicPublicationConfirmed(): boolean {
+    const index = this.index;
+    if (!index?.public) return false;
+    const desired = buildPublicLists(this.store.repo, readOwnItems(this.store.repo), {
+      owner: this.owner, tagNames: this.book.publicTagNames(), ...(this.o.author && { author: this.o.author }),
+    });
+    const receipt = this.st.get<{ owner: string; location: string; hash: string }>('own:public-verified-origin');
+    return !!desired && publicEntry(desired, PUBLIC_LISTS_NAME).hash === index.public.hash &&
+      receipt?.owner === this.owner && receipt.location === this.sharing.cert.location && receipt.hash === index.public.hash;
   }
 
   /** Read-only preflight. Never pull/merge a document or publish while deciding ownership. */
@@ -867,7 +883,7 @@ export class OwnSync {
       });
       const b = this.build(pull, items, audiences, photos);
       this.reconcilePublicAction(b.desiredPublicFile, pull.index, pull.index?.public?.hash ?? null);
-      const verified = this.st.get<{ hash: string; location: string; owner: string; revision: number }>('own:public-verified');
+      const verified = this.st.get<{ hash: string; location: string; owner: string; revision: number; indexDigest: string | null }>('own:public-verified');
       const photoReport: PhotosReport = { uploaded: photos.uploaded, renewed: photos.renewed, waiting: photos.waiting, dropped: photos.dropped, ...(photos.quota !== undefined && { quota: photos.quota }) };
       const report: PublishReport = {
         published: false, seq: pull.index?.seq ?? null, attempts: attempt, conflicts, packsWritten: b.writes.size,
@@ -876,6 +892,14 @@ export class OwnSync {
       if (!b.changed && !opts.force && pull.index) {
         const pending = this.st.get<{ action: 'publish' | 'withdraw' | 'uncertain' }>('own:public-pending');
         if (pending) report.publicActionRequired = pending.action;
+        if (verified?.owner === this.owner && verified.location === this.sharing.cert.location &&
+            verified.hash === pull.index.public?.hash && verified.indexDigest === signedIndexDigest(pull.index)) {
+          this.st.set('own:public-verified-origin', { owner: this.owner, location: verified.location, hash: verified.hash });
+          this.st.delete('own:public-verified');
+          this.st.delete('own:public-pending');
+          this.st.delete('own:public-pending:bytes');
+          delete report.publicActionRequired;
+        }
         return report;
       }
       // Interrupted write (spec "Error cases"): packs first, the index last. Until an index lists
@@ -959,7 +983,9 @@ export class OwnSync {
       ]);
       this.current = { text, index: b.index };
       const currentPublicAction = this.st.get<Record<string, unknown>>('own:public-pending');
-      if (currentPublicAction) this.st.set('own:public-pending', { ...currentPublicAction, revision: b.index.seq });
+      if (currentPublicAction) this.st.set('own:public-pending', {
+        ...currentPublicAction, revision: b.index.seq, indexDigest: packHash(bytes),
+      });
       const anchor = indexAnchor(b.index);
       this.st.set('own:anchor', anchor);
       const inVault = this.book.ownAnchor();
@@ -1011,6 +1037,7 @@ export class OwnSync {
       }
       if (verified?.hash === (b.index.public?.hash ?? '') && verified.owner === this.owner &&
           verified.location === this.sharing.cert.location) {
+        this.st.set('own:public-verified-origin', { owner: this.owner, location: verified.location, hash: verified.hash });
         this.st.set('own:public-last-origin', {
           owner: this.owner, location: verified.location, url: certifiedPublicUrl(verified.location), hash: verified.hash,
         });
@@ -1079,11 +1106,12 @@ export class OwnSync {
   /** Verify manually uploaded GeoJSON at its anonymous origin, bounded and cache-bypassed. */
   async verifyPendingPublicAction(id: string, fetcher: typeof fetch = this.o.publicFetch ?? fetch): Promise<'verified' | 'origin-confirmed'> {
     const pending = this.st.get<{
-      id: string; owner: string; location: string; url: string | null;
+      id: string; owner: string; location: string; url: string | null; indexDigest: string | null;
       action: 'publish' | 'withdraw'; state: string; hash: string | null;
       bytesHash: string | null; exposed?: boolean; revision?: number;
     }>('own:public-pending');
     if (!pending || pending.id !== id || !pending.url || pending.owner !== this.owner) throw new Error('Public action is stale; synchronize and review the current action.');
+    if (pending.url !== certifiedPublicUrl(pending.location)) throw new Error('Public action URL does not match the certified origin.');
     if (pending.action === 'publish' && pending.location !== this.sharing.cert.location) throw new Error('Storage location changed; synchronize before verifying publication.');
     const desiredBefore = buildPublicLists(this.store.repo, readOwnItems(this.store.repo), {
       owner: this.owner, tagNames: this.book.publicTagNames(), ...(this.o.author && { author: this.o.author }),
@@ -1093,10 +1121,14 @@ export class OwnSync {
     const timer = setTimeout(() => ctl.abort(), 12_000);
     try {
       const response = await fetcher(pending.url, {
-        method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'follow',
+        method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'manual',
         referrerPolicy: 'no-referrer', headers: { Accept: 'application/geo+json, application/json', 'Cache-Control': 'no-cache' },
         signal: ctl.signal,
       });
+      if (response.redirected || (response.url && new URL(response.url).href !== new URL(pending.url).href)) {
+        await response.body?.cancel();
+        throw new Error('Anonymous read-back redirected away from the certified URL.');
+      }
       if (pending.action === 'withdraw' && (response.status === 404 || response.status === 410)) {
         if (pending.location !== this.sharing.cert.location) {
           this.st.set('own:public-pending', { ...pending, state: 'origin-confirmed', verifiedAt: this.nowMs(), uncertain: true });
@@ -1105,7 +1137,7 @@ export class OwnSync {
         const remote = await this.storage.get(INDEX_PATH, { maxBytes: this.limits.indexBytes });
         if (!remote) throw new Error('Signed index disappeared during withdrawal verification.');
         const latest = verifyIndex(remote.data, { expectedOwner: this.owner, location: pending.location, now: this.now() });
-        if (latest.seq !== pending.revision || latest.public) throw new Error('Signed index revision/audience changed during withdrawal verification.');
+        if (latest.seq !== pending.revision || packHash(remote.data) !== pending.indexDigest || latest.public) throw new Error('Signed index digest/revision/audience changed during withdrawal verification.');
         const latestDesired = buildPublicLists(this.store.repo, readOwnItems(this.store.repo), {
           owner: this.owner, tagNames: this.book.publicTagNames(), ...(this.o.author && { author: this.o.author }),
         });
@@ -1153,13 +1185,25 @@ export class OwnSync {
       const remote = await this.storage.get(INDEX_PATH, { maxBytes: this.limits.indexBytes });
       if (!remote) throw new Error('Signed index disappeared during public verification.');
       const latest = verifyIndex(remote.data, { expectedOwner: this.owner, location: pending.location, now: this.now() });
-      if (latest.seq !== pending.revision || latest.sharing_cert.location !== pending.location) {
+       if (latest.seq !== pending.revision || packHash(remote.data) !== pending.indexDigest || latest.sharing_cert.location !== pending.location) {
         throw new Error('Owner index changed during verification; sync and verify the current action again.');
       }
-      if ((this.current?.index?.seq ?? 0) !== (pending.revision ?? 0)) {
+      if ((this.current?.index?.seq ?? 0) !== (pending.revision ?? 0) ||
+          (this.current?.text ? packHash(utf8(this.current.text)) : null) !== pending.indexDigest) {
         throw new Error('Signed index revision changed during verification; synchronize and review the new action.');
       }
-      this.st.set('own:public-verified', { owner: pending.owner, location: pending.location, hash: pending.hash!, revision: pending.revision ?? 0 });
+      const latestPending = this.st.get<{ id: string; hash: string; bytesHash: string; indexDigest: string | null }>('own:public-pending');
+      const finalDesired = buildPublicLists(this.store.repo, readOwnItems(this.store.repo), {
+        owner: this.owner, tagNames: this.book.publicTagNames(), ...(this.o.author && { author: this.o.author }),
+      });
+      if (latestPending?.id !== pending.id || latestPending.hash !== pending.hash || !finalDesired ||
+          publicEntry(finalDesired, PUBLIC_LISTS_NAME).hash !== pending.hash) {
+        throw new Error('Public action changed while verification was pending; synchronize and retry.');
+      }
+      this.st.set('own:public-verified', {
+        owner: pending.owner, location: pending.location, hash: pending.hash!,
+        revision: pending.revision ?? 0, indexDigest: pending.indexDigest,
+      });
       this.st.set('own:public-pending', { ...pending, state: 'verified', verifiedAt: this.nowMs() });
       return 'verified';
     } finally {
@@ -1183,15 +1227,19 @@ export class OwnSync {
   async verifyOldPublicOrigin(id: string, fetcher: typeof fetch = this.o.publicFetch ?? fetch): Promise<'origin-confirmed' | 'uncertain'> {
     const origins = this.st.get<Record<string, unknown>[]>('own:public-origins') ?? [];
     const action = origins.find((r) => r.id === id);
-    if (!action || action.owner !== this.owner || typeof action.url !== 'string') throw new Error('Old public origin action is unavailable.');
+    if (!action || action.owner !== this.owner || typeof action.location !== 'string' ||
+        typeof action.url !== 'string' || action.url !== certifiedPublicUrl(action.location)) {
+      throw new Error('Old public origin URL is missing or does not match its stored certified location.');
+    }
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 12_000);
     try {
       const response = await fetcher(action.url, {
-        method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'follow',
+        method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'manual',
         referrerPolicy: 'no-referrer', headers: { 'Cache-Control': 'no-cache' }, signal: ctl.signal,
       });
-      const state = response.status === 404 || response.status === 410 ? 'origin-confirmed' : 'uncertain';
+      const exact = !response.redirected && (!response.url || new URL(response.url).href === new URL(action.url).href);
+      const state = exact && (response.status === 404 || response.status === 410) ? 'origin-confirmed' : 'uncertain';
       if (state !== 'origin-confirmed') await response.body?.cancel();
       origins[origins.indexOf(action)] = { ...action, state, verifiedAt: this.nowMs(), uncertain: true };
       this.st.set('own:public-origins', origins);
@@ -1222,8 +1270,10 @@ export class OwnSync {
         owner: this.owner, location, url: certifiedPublicUrl(location), hash: previous.public.hash,
       });
     }
-    const verified = this.st.get<{ owner: string; location: string; hash: string; revision: number }>('own:public-verified');
-    if (verified && (verified.owner !== this.owner || verified.location !== location || verified.revision !== (previous?.seq ?? 0))) {
+    const previousDigest = previous ? signedIndexDigest(previous) : null;
+    const verified = this.st.get<{ owner: string; location: string; hash: string; revision: number; indexDigest: string | null }>('own:public-verified');
+    if (verified && (verified.owner !== this.owner || verified.location !== location ||
+        verified.revision !== (previous?.seq ?? 0) || verified.indexDigest !== previousDigest)) {
       this.st.delete('own:public-verified');
       const pendingRecord = this.st.get<Record<string, unknown>>('own:public-pending');
       if (pendingRecord?.state === 'verified') this.st.set('own:public-pending', { ...pendingRecord, state: 'action-required' });
@@ -1256,7 +1306,10 @@ export class OwnSync {
     }
     const current = this.st.get<{ id: string; location: string; hash: string | null; state: string; exposed?: boolean }>('own:public-pending');
     const desiredHash = desired ? publicEntry(desired, PUBLIC_LISTS_NAME).hash : null;
-    if (desiredHash === previousHash && !current) return;
+    const receipt = this.st.get<{ owner: string; location: string; hash: string }>('own:public-verified-origin');
+    const originConfirmed = desiredHash !== null && receipt?.owner === this.owner &&
+      receipt.location === location && receipt.hash === desiredHash;
+    if (desiredHash === previousHash && !current && originConfirmed) return;
     if (desiredHash === previousHash && current && !current.exposed) {
         this.st.delete('own:public-pending');
         this.st.delete('own:public-pending:bytes');
@@ -1278,6 +1331,8 @@ export class OwnSync {
       id, owner: this.owner, location, url, path: PUBLIC_LISTS_PATH, action,
       hash: desiredHash ?? previous?.public?.hash ?? current?.hash ?? null,
       bytesHash: bytes.length ? publicEntry(bytes, PUBLIC_LISTS_NAME).hash : null,
+      indexDigest: previousDigest,
+      revision: previous?.seq ?? 0,
       state: current?.id === id ? current.state : 'action-required',
       updatedAt: this.nowMs(), exposed: current?.id === id ? current.exposed : false,
     });
@@ -1656,10 +1711,11 @@ export class OwnSync {
     // On update retain the old authenticated reference until the explicit
     // manual upload/read-back workflow is completed; on withdrawal revoke the
     // index reference now, but retain the raw object and mark withdrawal pending.
-    const verified = this.st.get<{ hash: string; location: string; owner: string; revision: number }>('own:public-verified');
+    const verified = this.st.get<{ hash: string; location: string; owner: string; revision: number; indexDigest: string | null }>('own:public-verified');
     const acceptedManual = !!pub && verified?.owner === this.owner &&
       verified.location === this.sharing.cert.location && verified.hash === pub.hash &&
-      verified.revision === (prev?.seq ?? 0);
+      verified.revision === (prev?.seq ?? 0) &&
+      verified.indexDigest === (prev ? signedIndexDigest(prev) : null);
     const desiredPublic = pub ? (publicChanged && !acceptedManual ? prev?.public : pub) : undefined;
     const indexPublicChanged = (desiredPublic?.hash ?? null) !== (prev?.public?.hash ?? null);
 
