@@ -7,6 +7,12 @@ All notable changes to TrianguLair are listed here. The format follows
 
 ## [Unreleased]
 
+### Mobile
+
+- Added the iOS UIKit background-task grace module for one final best-effort sync pass. The system may refuse or
+  expire the task; interrupted work remains retryable on the next foreground pass. Android and web continue using
+  their existing fallback.
+
 ### Documentation
 
 - Added the T-400 proposed production contracts for storage ownership/deletion/public publication, backup scope,
