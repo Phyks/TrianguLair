@@ -8,6 +8,9 @@ import {
   issueSharingCert,
   identityFromPhrase,
   issueDeviceCert,
+  packHash,
+  sealSharingKey,
+  toB64Url,
   ready,
   verifyIndex,
   type SharingCert,
@@ -19,6 +22,8 @@ import { MemoryStateStore, SqliteStateStore, SyncEngine, classifyError, type Syn
 import { SqlJsDriver } from '../data/sqljsDriver';
 import { createIdentity, type CreatedIdentity } from '../identity/create';
 import { rotateStoredSharingKey } from '../storage/certify';
+import { initializeOwnerNamespace, ownerReservation } from '../storage/namespace';
+import { copyAll, planMigration, verifyCopy } from '../storage/migration';
 import type { StorageConfig } from '../storage/config';
 import type { StorageAccess } from '../storage/interfaces';
 import { memoryKV, memorySecrets } from '../contacts/local';
@@ -134,6 +139,47 @@ async function friends(a: User, b: User) {
 }
 
 describe('SyncController', () => {
+  it('moves a freshly reserved source using real signed OwnSync ownership evidence', async () => {
+    let user!: User;
+    let recoveryCopy: string | null = null;
+    user = makeUser('move-owner', {
+      recoveryCopy: async (sharing) => {
+        recoveryCopy ??= toB64Url(sealSharingKey(sharing, identityFromPhrase(user.created.phrase)));
+        return recoveryCopy;
+      },
+    });
+    const nonce = '4d93e17c-31a2-4cfe-89e5-ffef0c46a376';
+    const marker = ownerReservation(user.created.record.owner, nonce);
+    await initializeOwnerNamespace(user.config, marker, { write: user.storage, read: user.storage });
+    await user.ctl.refresh();
+    const receipt = { owner: user.created.record.owner, location: user.location, markerHash: packHash(marker) };
+    const proof = () => user.ctl.ownershipInventory(receipt);
+    const inventory = await proof();
+    expect(inventory.historyComplete).toBe(false); // current-copy eligibility is not cleanup history
+    expect(inventory.currentStatus).toBe('complete');
+    expect(inventory.entries).toContainEqual(expect.objectContaining({ path: 'owner.json', disposition: 'owned' }));
+    expect(inventory.entries).toContainEqual(expect.objectContaining({
+      path: `keys/${user.created.record.owner.replace(/^ed25519:/, '')}.bin`,
+      disposition: 'owned',
+      evidence: 'authenticated-record',
+    }));
+
+    const destination = new MemoryAdapter();
+    const plan = await planMigration(user.storage, destination, {
+      ownership: proof,
+      destinationPreflight: async () => {},
+    });
+    const result = await copyAll(plan, user.storage, destination, {
+      ownership: proof,
+      destinationPreflight: async () => {},
+    });
+    expect((await verifyCopy(result.hashes, user.storage, destination, {
+      ownership: proof,
+      destinationPreflight: async () => {},
+    })).ok).toBe(true);
+    expect(await destination.get('owner.json')).toBeNull();
+  });
+
   it('gives the contacts screens a port over its own engine: invitation, names, invitation keys at every pass', async () => {
     const services = new Map<string, ContactsService>();
     const engines: string[] = [];

@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { ready, verifySharingCert, openSharingKey, fromB64Url } from '@triangulair/crypto';
-import { AuthError, MemoryAdapter, NetworkError, type FetchLike, type StorageAdapter } from '@triangulair/storage';
+import { ready, verifySharingCert, openSharingKey, fromB64Url, packHash } from '@triangulair/crypto';
+import { AuthError, MemoryAdapter, NetworkError, type FetchLike, type OwnedInventory, type StorageAdapter } from '@triangulair/storage';
 
 import { createIdentity, parseDeviceKeys } from '../identity/create';
 import { rotateStoredSharingKey } from './certify';
@@ -22,8 +22,9 @@ import {
 } from './config';
 import { isScratchPath, runConnectionTest } from './connectionTest';
 import { s3CorsRules, s3PublicReadPolicy, webDavCorsApache } from './fixes';
-import { MigrationCancelled, MigrationConflict, copyAll, planMigration, verifyCopy, verifyPublished } from './migration';
+import { DestinationCleanupPending, DestinationPreflightError, MigrationCancelled, MigrationConflict, OwnershipPreflightError, SourceChanged, copyAll, planMigration, verifyCopy, verifyPublished } from './migration';
 import { LOCAL_ONLY, afterMove, parseStorageState, recoverPendingMove, serializeStorageState, type StorageState } from './state';
+import { copyAndVerifyMove, verifyMoveBeforeCertification } from './moveFlow';
 
 beforeAll(async () => {
   await ready();
@@ -262,6 +263,24 @@ function seeded(): MemoryAdapter {
   return m;
 }
 
+async function syntheticCurrentCopyProof(adapter: StorageAdapter): Promise<OwnedInventory> {
+  const entries: OwnedInventory['entries'] = [];
+  for (const file of await adapter.list('')) {
+    if (isScratchPath(file.path) ||
+      !(file.path === 'owner.json' || file.path.startsWith('packs/') || file.path.startsWith('media/') || file.path === 'public/lists.geojson' || /^index(\.v\d+)?\.json$/.test(file.path) || file.path === 'empty.bin')) continue;
+    const got = await adapter.get(file.path);
+    if (got) entries.push({ path: file.path, disposition: 'owned' as const, evidence: file.path === 'owner.json' ? 'authenticated-record' as const : 'signed-reference' as const, observedHash: packHash(got.data), expectedHash: packHash(got.data), generation: null, safeDelete: false as const });
+  }
+  if (!entries.some((entry) => entry.path === 'owner.json')) {
+    const markerHash = packHash(bytes('synthetic owner reservation'));
+    entries.push({ path: 'owner.json', disposition: 'owned', evidence: 'authenticated-record', observedHash: markerHash, expectedHash: markerHash, generation: null, safeDelete: false });
+  }
+  const revision = JSON.stringify(entries.map((entry) => [entry.path, entry.disposition === 'owned' ? entry.observedHash : 'protected']).sort(([a], [b]) => String(a).localeCompare(String(b))));
+  return { status: 'incomplete', currentStatus: 'complete', historyComplete: false, owner: 'synthetic-owner', adapterScope: '', entries, deletionCapability: 'unsupported', revision };
+}
+const ownership = (adapter: StorageAdapter) => () => syntheticCurrentCopyProof(adapter);
+const migrationOptions = (adapter: StorageAdapter) => ({ ownership: ownership(adapter), destinationPreflight: async () => {} });
+
 async function sameContent(a: MemoryAdapter, b: MemoryAdapter): Promise<void> {
   const la = (await a.list('')).filter((e) => !isScratchPath(e.path));
   const lb = await b.list('');
@@ -270,25 +289,90 @@ async function sameContent(a: MemoryAdapter, b: MemoryAdapter): Promise<void> {
 }
 
 describe('migration', () => {
+  it('uses the production orchestration preflight through planning, copy, verification, and certification', async () => {
+    const from = seeded();
+    const to = new MemoryAdapter();
+    let destinationChecks = 0;
+    const preflight = {
+      ownership: ownership(from),
+      destinationPreflight: async () => { destinationChecks++; },
+    };
+    const plan = await planMigration(from, to, preflight);
+    const moved = await copyAndVerifyMove(plan, from, to, preflight);
+    expect(moved.result.ok).toBe(true);
+    const checksBeforeCertification = destinationChecks;
+    await verifyMoveBeforeCertification(moved.plan, from, to, preflight);
+    expect(destinationChecks).toBeGreaterThan(checksBeforeCertification);
+    expect(destinationChecks).toBeGreaterThan(0);
+  });
+
+  it('blocks ambiguity without reading unknown nested files, and never copies a destination reservation', async () => {
+    const from = seeded();
+    from.putUnchecked('unrelated/nested/private.bin', bytes('must stay at source'));
+    from.putUnchecked('owner.json', bytes('source reservation'));
+    const to = new MemoryAdapter();
+    await expect(planMigration(from, to, migrationOptions(from))).rejects.toBeInstanceOf(OwnershipPreflightError);
+    expect(await to.get('unrelated/nested/private.bin')).toBeNull();
+    expect(new TextDecoder().decode((await from.get('unrelated/nested/private.bin'))!.data)).toBe('must stay at source');
+    const clean = seeded();
+    clean.putUnchecked('owner.json', bytes('reservation'));
+    const cleanTo = new MemoryAdapter();
+    const cleanPlan = await planMigration(clean, cleanTo, migrationOptions(clean));
+    const result = await copyAll(cleanPlan, clean, cleanTo, migrationOptions(clean));
+    expect(result.hashes.has('owner.json')).toBe(false);
+    expect(await cleanTo.get('owner.json')).toBeNull();
+  });
+
+  it('refuses source bytes that changed after the verified ownership snapshot', async () => {
+    const from = seeded();
+    const to = new MemoryAdapter();
+    const proof = await syntheticCurrentCopyProof(from);
+    const plan = await planMigration(from, to, { ...migrationOptions(from), ownership: async () => proof });
+    from.putUnchecked('packs/b2b256-0.bin', bytes('replaced after verification'));
+    await expect(copyAll(plan, from, to, { ...migrationOptions(from), ownership: async () => proof, concurrency: 1 })).rejects.toBeInstanceOf(SourceChanged);
+    expect(await to.head('index.json')).toBeNull();
+    expect(await to.get('packs/b2b256-0.bin')).toBeNull();
+  });
+
+  it('blocks planning and resume when ownership history is unavailable', async () => {
+    const from = seeded();
+    const to = new MemoryAdapter();
+    const incomplete = await syntheticCurrentCopyProof(from);
+    const unavailable = async (): Promise<OwnedInventory> => ({ ...incomplete, status: 'incomplete', currentStatus: 'incomplete', historyComplete: false, entries: incomplete.entries.filter((entry) => entry.path !== 'owner.json') });
+    await expect(planMigration(from, to, { ...migrationOptions(from), ownership: unavailable })).rejects.toBeInstanceOf(OwnershipPreflightError);
+    const plan = await planMigration(from, to, migrationOptions(from));
+    await expect(copyAll(plan, from, to, { ...migrationOptions(from), ownership: unavailable })).rejects.toBeInstanceOf(OwnershipPreflightError);
+    expect(await to.head('index.json')).toBeNull();
+  });
+
+  it('rejects a listing that omits an authorized current file instead of silently shrinking the move', async () => {
+    const from = seeded();
+    const proof = await syntheticCurrentCopyProof(from);
+    await from.delete('packs/b2b256-0.bin');
+    await expect(planMigration(from, new MemoryAdapter(), {
+      ...migrationOptions(from), ownership: async () => proof,
+    })).rejects.toBeInstanceOf(OwnershipPreflightError);
+  });
+
   it('lossless: every file copied byte for byte, index last, verified', async () => {
     const from = seeded();
     const to = new MemoryAdapter();
     const order: string[] = [];
     const put = to.put.bind(to);
     to.put = (p, d, o) => (order.push(p), put(p, d, o));
-    const plan = await planMigration(from, to);
+    const plan = await planMigration(from, to, migrationOptions(from));
     expect(plan.kind).toBe('copy');
     expect(plan.files.map((f) => f.path)).not.toContain('.triangulair-probe-abc');
     expect(plan.files.slice(-2).map((f) => f.path)).toEqual(['index.json', 'index.v5.json']);
     expect(plan.hasIndex).toBe(true);
     const progress: number[] = [];
-    const res = await copyAll(plan, from, to, { onProgress: (p) => progress.push(p.done) });
+    const res = await copyAll(plan, from, to, { ...migrationOptions(from), onProgress: (p) => progress.push(p.done) });
     expect(res).toMatchObject({ copied: plan.files.length, skipped: 0, rounds: 1 });
     expect(order.slice(-2)).toEqual(['index.json', 'index.v5.json']);
     expect(progress.at(-1)).toBe(plan.files.length);
     await sameContent(from, to);
-    const v = await verifyCopy(res.hashes, to);
-    expect(v).toEqual({ ok: true, checked: plan.files.length, missing: [], mismatched: [] });
+    const v = await verifyCopy(res.hashes, from, to, migrationOptions(from));
+    expect(v).toMatchObject({ ok: true, checked: plan.files.length, missing: [], mismatched: [], sourceRevision: plan.sourceRevision });
     // The source was not touched.
     expect((await from.list('')).length).toBe(plan.files.length + 1);
   });
@@ -297,34 +381,34 @@ describe('migration', () => {
     const from = seeded();
     const to = new MemoryAdapter();
     const ctl = new AbortController();
-    const plan = await planMigration(from, to);
+    const plan = await planMigration(from, to, migrationOptions(from));
     await expect(
-      copyAll(plan, from, to, { concurrency: 1, signal: ctl.signal, onProgress: (p) => p.done === 5 && ctl.abort() }),
+      copyAll(plan, from, to, { ...migrationOptions(from), concurrency: 1, signal: ctl.signal, onProgress: (p) => p.done === 5 && ctl.abort() }),
     ).rejects.toBeInstanceOf(MigrationCancelled);
     expect(await to.head('index.json')).toBeNull(); // the index is never written before the data
     const n = (await to.list('')).length;
     expect(n).toBeGreaterThanOrEqual(5);
-    const again = await planMigration(from, to);
-    const res = await copyAll(again, from, to);
+    const again = await planMigration(from, to, migrationOptions(from));
+    const res = await copyAll(again, from, to, migrationOptions(from));
     expect(res.skipped).toBe(n);
     expect(res.copied).toBe(again.files.length - n);
     await sameContent(from, to);
-    expect((await verifyCopy(res.hashes, to)).ok).toBe(true);
+    expect((await verifyCopy(res.hashes, from, to, migrationOptions(from))).ok).toBe(true);
   });
 
   it('refuses to overwrite other content at the destination', async () => {
     const from = seeded();
     const to = new MemoryAdapter();
     to.putUnchecked('index.json', bytes('{"someone":"else","seq":99}'));
-    const plan = await planMigration(from, to);
+    const plan = await planMigration(from, to, migrationOptions(from));
     expect(plan.conflicts).toEqual(['index.json']);
-    await expect(copyAll(plan, from, to)).rejects.toBeInstanceOf(MigrationConflict);
-    // Same size, other bytes: found while copying.
+    await expect(copyAll(plan, from, to, migrationOptions(from))).rejects.toBeInstanceOf(MigrationConflict);
+    // Same size, other bytes: body verification catches it while planning.
     const to2 = new MemoryAdapter();
     to2.putUnchecked('packs/b2b256-0.bin', bytes('PACK 0 '));
-    const p2 = await planMigration(from, to2);
-    expect(p2.conflicts).toEqual([]);
-    await expect(copyAll(p2, from, to2)).rejects.toBeInstanceOf(MigrationConflict);
+    const p2 = await planMigration(from, to2, migrationOptions(from));
+    expect(p2.conflicts).toEqual(['packs/b2b256-0.bin']);
+    await expect(copyAll(p2, from, to2, migrationOptions(from))).rejects.toBeInstanceOf(MigrationConflict);
     expect(new TextDecoder().decode((await to2.get('packs/b2b256-0.bin'))!.data)).toBe('PACK 0 ');
     expect(await to2.head('index.json')).toBeNull();
   });
@@ -332,12 +416,13 @@ describe('migration', () => {
   it('copies what another device publishes during the copy', async () => {
     const from = seeded();
     const to = new MemoryAdapter();
-    const plan = await planMigration(from, to);
+    const plan = await planMigration(from, to, migrationOptions(from));
     let once = false;
     const res = await copyAll(plan, from, to, {
+      ...migrationOptions(from),
       concurrency: 1,
       onProgress: (p) => {
-        if (!once && p.done === 3) {
+        if (!once && p.done === plan.files.length) {
           once = true;
           from.putUnchecked('packs/b2b256-new.bin', bytes('published meanwhile'));
           from.putUnchecked('index.json', bytes('{"seq":2}'));
@@ -347,15 +432,37 @@ describe('migration', () => {
     expect(res.rounds).toBe(2);
     await sameContent(from, to);
     expect(new TextDecoder().decode((await to.get('index.json'))!.data)).toBe('{"seq":2}');
-    expect((await verifyCopy(res.hashes, to)).ok).toBe(true);
+    expect((await verifyCopy(res.hashes, from, to, migrationOptions(from))).ok).toBe(true);
+  });
+
+  it('blocks certification and preserves a stale public aggregate after it disappears from a later source revision', async () => {
+    const from = seeded();
+    const to = new MemoryAdapter();
+    const plan = await planMigration(from, to, migrationOptions(from));
+    await expect(copyAll(plan, from, to, {
+      ...migrationOptions(from),
+      concurrency: 1,
+      onProgress: (progress) => {
+        if (progress.done === plan.files.length) {
+          from.store.delete('public/lists.geojson');
+          from.putUnchecked('index.json', bytes('{"seq":2}'));
+        }
+      },
+    })).rejects.toMatchObject({
+      constructor: DestinationCleanupPending,
+      paths: ['public/lists.geojson'],
+    });
+    expect(await to.get('public/lists.geojson')).not.toBeNull();
+    expect(await from.get('public/lists.geojson')).toBeNull();
   });
 
   it('an ETag that changes without new content (weak or coarse ETags settling) is not a change', async () => {
     const from = seeded();
     const to = new MemoryAdapter();
-    const plan = await planMigration(from, to);
+    const plan = await planMigration(from, to, migrationOptions(from));
     let once = false;
     const res = await copyAll(plan, from, to, {
+      ...migrationOptions(from),
       concurrency: 1,
       onProgress: (p) => {
         if (!once && p.done === 4) {
@@ -372,11 +479,22 @@ describe('migration', () => {
   it('verify finds missing and altered files', async () => {
     const from = seeded();
     const to = new MemoryAdapter();
-    const res = await copyAll(await planMigration(from, to), from, to);
+    const res = await copyAll(await planMigration(from, to, migrationOptions(from)), from, to, migrationOptions(from));
     await to.delete('media/photo-1.bin');
     to.putUnchecked('packs/b2b256-3.bin', bytes('tampered'));
-    const v = await verifyCopy(res.hashes, to);
+    const v = await verifyCopy(res.hashes, from, to, migrationOptions(from));
     expect(v).toMatchObject({ ok: false, missing: ['media/photo-1.bin'], mismatched: ['packs/b2b256-3.bin'] });
+  });
+
+  it('verification rejects empty or partial expectations and requires the destination guard', async () => {
+    const from = seeded();
+    const to = new MemoryAdapter();
+    const res = await copyAll(await planMigration(from, to, migrationOptions(from)), from, to, migrationOptions(from));
+    const one = new Map([...res.hashes.entries()].slice(0, 1));
+    await expect(verifyCopy(new Map(), from, to, migrationOptions(from))).rejects.toBeInstanceOf(OwnershipPreflightError);
+    await expect(verifyCopy(one, from, to, migrationOptions(from))).rejects.toBeInstanceOf(OwnershipPreflightError);
+    await expect(copyAll(await planMigration(from, to, migrationOptions(from)), from, to, { ownership: ownership(from) }))
+      .rejects.toBeInstanceOf(DestinationPreflightError);
   });
 
   it('plans for local only, HTTPS-only source and destination', async () => {
@@ -384,14 +502,14 @@ describe('migration', () => {
     const ro = new MemoryAdapter({ readOnly: true });
     ro.putUnchecked('index.json', bytes('{}'));
     const fromRo = Object.assign(Object.create(ro) as StorageAdapter, { capabilities: { ...ro.capabilities, list: false } });
-    expect(await planMigration(fromRo, new MemoryAdapter())).toMatchObject({ kind: 'source-read-only', hasIndex: true });
+    await expect(planMigration(fromRo, new MemoryAdapter(), migrationOptions(fromRo))).rejects.toBeInstanceOf(OwnershipPreflightError);
     const from = seeded();
     const published = new MemoryAdapter({ readOnly: true });
-    const plan = await planMigration(from, published);
+    const plan = await planMigration(from, published, migrationOptions(from));
     expect(plan.kind).toBe('target-read-only');
-    expect((await verifyPublished(plan, from, published)).ok).toBe(false);
+    expect((await verifyPublished(plan, from, published, migrationOptions(from))).ok).toBe(false);
     for (const f of plan.files) published.putUnchecked(f.path, (await from.get(f.path))!.data);
-    expect((await verifyPublished(plan, from, published)).ok).toBe(true);
+    expect((await verifyPublished(plan, from, published, migrationOptions(from))).ok).toBe(true);
   });
 });
 

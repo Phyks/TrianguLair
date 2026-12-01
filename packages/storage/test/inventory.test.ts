@@ -38,6 +38,17 @@ describe('owned inventory', () => {
     expect(result.entries[0]?.disposition).toBe('owned');
   });
 
+  it('binds a snapshot revision to verified bytes and the observed listing', () => {
+    const listing = [file('owners/one/packs/known.bin')];
+    const first = inventoryOwnedFiles(listing, proof(), new Map([['owners/one/packs/known.bin', hash]]));
+    const changedBytes = inventoryOwnedFiles(listing, proof({ references: new Map([['owners/one/packs/known.bin', `b2b256:${'B'.repeat(43)}`]]) }),
+      new Map([['owners/one/packs/known.bin', `b2b256:${'B'.repeat(43)}`]]));
+    const changedListing = inventoryOwnedFiles([{ ...listing[0]!, etag: 'generation-2' }], proof(),
+      new Map([['owners/one/packs/known.bin', hash]]));
+    expect(changedBytes.revision).not.toBe(first.revision);
+    expect(changedListing.revision).not.toBe(first.revision);
+  });
+
   it('never treats an empty listing as ownership evidence', () => {
     expect(inventoryOwnedFiles([], proof(), new Map()).status).toBe('incomplete');
     const failed = inventoryOwnedFiles(null, proof(), new Map());

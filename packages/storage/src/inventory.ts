@@ -33,6 +33,8 @@ export interface OwnedInventory {
   adapterScope: string;
   entries: InventoryEntry[];
   readonly deletionCapability: 'unsupported';
+  /** Stable identity of this verified snapshot; not a backend generation token. */
+  readonly revision: string;
   reason?: string;
 }
 
@@ -67,7 +69,13 @@ export function inventoryOwnedFiles(
     historyComplete = proof.completeHistory,
   ): OwnedInventory => ({
     status, currentStatus, historyComplete, owner: proof.owner, adapterScope: scope,
-    entries, deletionCapability: 'unsupported', ...(reason ? { reason } : {}),
+    entries, deletionCapability: 'unsupported',
+    revision: JSON.stringify({
+      owner: proof.owner, scope, completeHistory: historyComplete,
+      listing: [...(listing ?? [])].map(({ path, size, etag }) => [path, size, etag]).sort(([a], [b]) => String(a).localeCompare(String(b))),
+      observed: [...observedHashes.entries()].sort(([a], [b]) => a.localeCompare(b)),
+    }),
+    ...(reason ? { reason } : {}),
   });
   if (!proof.owner || listing === null || listingError !== undefined) {
     return result('incomplete', 'incomplete', [], 'listing-failed-or-owner-missing', false);
