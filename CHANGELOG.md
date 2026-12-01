@@ -7,6 +7,12 @@ All notable changes to TrianguLair are listed here. The format follows
 
 ## [Unreleased]
 
+### Mobile
+
+- Added the iOS UIKit background-task grace module for one final best-effort sync pass. The system may refuse or
+  expire the task; interrupted work remains retryable on the next foreground pass. Android and web continue using
+  their existing fallback.
+
 ### Fixed
 
 - Writable browser sessions now take an exclusive origin-wide Web Lock before identity setup. IndexedDB reads and writes fail visibly instead of being treated as an empty install or successful save; write status can be retried or downloaded as a recovery snapshot, and update reload waits for a durable commit unless the user explicitly chooses the informed recovery path.
