@@ -66,6 +66,7 @@ function SetupScreen() {
   const [connected, setConnected] = useState(false);
   const [sftpInfo, setSftpInfo] = useState(false);
   const [sharingDisclosureAccepted, setSharingDisclosureAccepted] = useState(() => getSetting(SHARING_ENABLED_NOTICE_KEY) === 'seen');
+  const firstWritableEnable = !!report?.report.ok && report.config.kind !== 'https' && (!current || current.kind === 'https');
 
   const built = useMemo(() => buildConfig(draft), [draft]);
   const problemsFor = (f: DraftField): DraftProblem[] => built.problems.filter((p) => p.field === f && (showProblems || p.level === 'warning'));
@@ -265,7 +266,7 @@ function SetupScreen() {
                   {!current ? (
                     <Section title={t('storage.setup.certifyTitle')}>
                       <Muted>{t('storage.setup.certifyHelp')}</Muted>
-                      {!sharingDisclosureAccepted ? (
+                      {firstWritableEnable && !sharingDisclosureAccepted ? (
                         <View testID="first-sharing-disclosure" accessibilityRole="alert">
                           <Muted>{t('settings.sharingDisclosureBody')}</Muted>
                           <Button
@@ -281,6 +282,18 @@ function SetupScreen() {
                         <MasterKeyPrompt actionLabel={t('storage.setup.use')} busy={busy} onReady={(m) => void use(m)} testID="setup-master" />
                       )}
                     </Section>
+                  ) : firstWritableEnable && !sharingDisclosureAccepted ? (
+                    <View testID="first-sharing-disclosure" accessibilityRole="alert">
+                      <Muted>{t('settings.sharingDisclosureBody')}</Muted>
+                      <Button
+                        label={t('settings.sharingDisclosureContinue')}
+                        onPress={() => {
+                          setSetting(SHARING_ENABLED_NOTICE_KEY, 'seen');
+                          setSharingDisclosureAccepted(true);
+                        }}
+                        testID="first-sharing-disclosure-continue"
+                      />
+                    </View>
                   ) : (
                     <Button label={willMove ? t('storage.setup.planMove') : t('storage.setup.save')} onPress={() => void use()} testID="setup-use" />
                   )}

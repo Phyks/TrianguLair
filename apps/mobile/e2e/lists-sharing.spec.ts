@@ -17,7 +17,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 
-import { autostart, expect, jump, preparePage, test } from './helpers';
+import { acceptFirstSharingDisclosure, autostart, expect, jump, preparePage, test } from './helpers';
 
 const DAV = 'http://127.0.0.1:8081';
 const AUTH = 'Basic ' + Buffer.from('alice:s3cret').toString('base64');
@@ -108,6 +108,7 @@ async function withStorage(p: Person, name: string): Promise<void> {
   await page.getByTestId('field-readUrl').fill(`${FRIENDS}/pub/${dir}/`);
   await page.getByTestId('setup-test').click();
   await expect(page.getByTestId('test-summary')).toContainText('Everything works', { timeout: 30_000 });
+  await acceptFirstSharingDisclosure(page);
   await page.getByTestId('master-go').click();
   await expect(page.getByTestId('storage-connected-banner')).toBeVisible();
   p.location = `${FRIENDS}/pub/${dir}/`;

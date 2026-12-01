@@ -22,6 +22,8 @@ import { rotateStoredSharingKey } from '../storage/certify';
 import type { StorageConfig } from '../storage/config';
 import type { StorageAccess } from '../storage/interfaces';
 import { memoryKV, memorySecrets } from '../contacts/local';
+import { setSharingDefault } from '../privacy/sharingPreference';
+import { defaultForm, manualCandidate, toSaveInput } from '../places/add';
 import { createContactsService, type ContactsService } from '../contacts/service';
 import { ForeignIndexError, SyncController, clearStaleIndex, vaultContactNames, type ControllerDeps } from './controller';
 import { openSyncKeys, parseSyncKeys, serializeSyncKeys } from './keys';
@@ -134,6 +136,23 @@ async function friends(a: User, b: User) {
 }
 
 describe('SyncController', () => {
+  it('publishes the audience selected by the save default to a friend', async () => {
+    const a = makeUser('default-audience');
+    const b = makeUser('default-audience-friend');
+    const candidate = manualCandidate({ lat: 48.85, lon: 2.35 });
+    setSharingDefault('private');
+    a.store.putSave(toSaveInput(candidate, defaultForm(candidate, [])));
+    setSharingDefault('friends');
+    const shared = manualCandidate({ lat: 48.86, lon: 2.36 }, 'Visible by default');
+    a.store.putSave(toSaveInput(shared, defaultForm(shared, [])));
+
+    await friends(a, b);
+    expect(theirPlaces(b, a.created.record.owner).map((p) => p.name)).toEqual(['Visible by default']);
+    const index = verifyIndex((await a.storage.get('index.json'))!.data, { expectedOwner: a.created.record.owner });
+    expect(index.packs.length).toBeGreaterThan(0);
+    setSharingDefault('friends');
+  });
+
   it('gives the contacts screens a port over its own engine: invitation, names, invitation keys at every pass', async () => {
     const services = new Map<string, ContactsService>();
     const engines: string[] = [];
