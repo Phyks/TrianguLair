@@ -10,6 +10,9 @@ All notable changes to TrianguLair are listed here. The format follows
 ### Fixed
 
 - Writable browser sessions now take an exclusive origin-wide Web Lock before identity setup. IndexedDB reads and writes fail visibly instead of being treated as an empty install or successful save; write status can be retried or downloaded as a recovery snapshot, and update reload waits for a durable commit unless the user explicitly chooses the informed recovery path.
+- Bound import picker reads, actual streamed archive expansion, total declared ZIP expansion, JSON/XML depth and
+  cumulative records to approved safety budgets. Picker streams cancel on user cancellation or screen unmount; ZIP
+  processing selects only needed members and images, and unsupported runtimes/codecs fail closed.
 
 ### Documentation
 
