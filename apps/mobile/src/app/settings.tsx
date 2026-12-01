@@ -3,7 +3,7 @@
  * this device (primary device option), map (base map, shops and toilets) and appearance (theme, language).
  */
 import { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -22,7 +22,8 @@ import { useAppLock } from '../identity/LockGate';
 import { keyFingerprint } from '../identity/kit';
 import { LOCK_DELAYS_MS, STALE_SYNC_DAYS, parseClockMark, staleDaysLeft, type StaleSyncSettings } from '../identity/lock';
 import { CLOCK_MARK_KEY, deviceName, setStaleSync, staleSync } from '../devices/local';
-import { getSetting } from '../data/deviceSettings';
+import { getSetting, setSetting } from '../data/deviceSettings';
+import { SHARING_ENABLED_NOTICE_KEY, sharingDefault, setSharingDefault } from '../privacy/sharingPreference';
 import { useMaybeSync } from '../sync/SyncProvider';
 import { protocolOf } from '../storage/config';
 import { useStorage } from '../storage/StorageProvider';
@@ -73,8 +74,24 @@ function SettingsScreen() {
   };
 
   const [profile, setProfile] = useState<Profile>(identity.profile);
+  const [defaultSharing, setDefaultSharingState] = useState<'friends' | 'private'>(sharingDefault);
   useEffect(() => setProfile(identity.profile), [identity.profile]);
   const profileChanged = profile.name !== identity.profile.name || profile.avatar !== identity.profile.avatar;
+  const changeDefaultSharing = (value: 'friends' | 'private') => {
+    if (value === 'friends' && getSetting(SHARING_ENABLED_NOTICE_KEY) !== 'seen') {
+      Alert.alert(t('settings.sharingDisclosureTitle'), t('settings.sharingDisclosureBody'), [
+        { text: t('common.cancel'), style: 'cancel' },
+        { text: t('common.close'), onPress: () => {
+          setSharingDefault(value);
+          setDefaultSharingState(value);
+          setSetting(SHARING_ENABLED_NOTICE_KEY, 'seen');
+        } },
+      ]);
+      return;
+    }
+    setSharingDefault(value);
+    setDefaultSharingState(value);
+  };
 
   const [codeOpen, setCodeOpen] = useState(false);
   const [code, setCode] = useState<CodeDraft>({ code: '', again: '' });
@@ -291,6 +308,15 @@ function SettingsScreen() {
           <PhotoSettings />
           <TranslationSettings />
           <MyContentSection />
+          <Section title={t('settings.sharingDefault')}>
+            <Muted>{t('settings.sharingDefaultHint')}</Muted>
+            <Segmented
+              options={(['friends', 'private'] as const).map((value) => ({ value, label: t(`sharing.${value}`) }))}
+              value={defaultSharing}
+              onChange={changeDefaultSharing}
+              testID="settings-sharing-default"
+            />
+          </Section>
 
           <Section title={t('settings.appearance')}>
             <Muted>{t('settings.theme')}</Muted>

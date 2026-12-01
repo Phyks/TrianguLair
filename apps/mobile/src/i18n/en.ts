@@ -108,6 +108,12 @@ export const en: Messages = {
   'sharing.private': 'Private',
   'sharing.friendsHint': 'Your friends see this place. It can be added to sharing lists.',
   'sharing.privateHint': 'Never shared: not with friends, not in any list.',
+  'sharing.scopeFriends': 'This place or zone will be visible to your friends when you save it.',
+  'sharing.scopePrivate': 'This place or zone will be visible only to you when you save it.',
+  'settings.sharingDefault': 'Default for new places and zones',
+  'settings.sharingDefaultHint': 'This default does not change existing places. You can choose a different audience before each save.',
+  'settings.sharingDisclosureTitle': 'Enable sharing by default?',
+  'settings.sharingDisclosureBody': 'Existing places already visible to friends will remain visible. Change them individually if you want to make them private.',
 
   'save.tags': 'My tags',
   'save.tagA11y': 'Tag {name}',

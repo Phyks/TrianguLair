@@ -58,6 +58,7 @@ import { Banner, Button, Pill, SectionTitle, Segmented } from '../components/ui'
 import { APP_VERSION } from '../config';
 import { useData } from '../data/DataProvider';
 import { getSetting, setSetting } from '../data/deviceSettings';
+import { sharingDefault } from '../privacy/sharingPreference';
 import { useTags } from '../data/usePlaces';
 import { useLayout } from '../hooks/useLayout';
 import { useUiColors } from '../hooks/useUiColors';
@@ -210,6 +211,7 @@ function ImportScreen() {
     setStep({ kind: 'writing', done: 0, total: toWrite(plan) });
     try {
       const report = await applyImport(store, plan, {
+        sharingDefault: sharingDefault(),
         signal: ac.signal,
         onProgress: (done, total) => setStep({ kind: 'writing', done, total }),
         // My photos from a TrianguLair archive: checked, stored on this device, uploaded at the next sync.

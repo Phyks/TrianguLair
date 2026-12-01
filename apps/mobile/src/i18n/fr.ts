@@ -107,6 +107,12 @@ export const fr: Messages = {
   'sharing.private': 'Privé',
   'sharing.friendsHint': 'Vos amis voient ce lieu. Il peut entrer dans des listes de partage.',
   'sharing.privateHint': 'Jamais partagé : ni avec vos amis, ni dans aucune liste.',
+  'sharing.scopeFriends': 'À l’enregistrement, ce lieu ou cette zone sera visible par vos amis.',
+  'sharing.scopePrivate': 'À l’enregistrement, ce lieu ou cette zone ne sera visible que par vous.',
+  'settings.sharingDefault': 'Partage par défaut des nouveaux lieux et zones',
+  'settings.sharingDefaultHint': 'Ce réglage ne modifie pas les lieux existants. Vous pouvez choisir une autre audience avant chaque enregistrement.',
+  'settings.sharingDisclosureTitle': 'Activer le partage par défaut ?',
+  'settings.sharingDisclosureBody': 'Les lieux déjà visibles par vos amis le resteront. Modifiez chaque lieu individuellement pour le rendre privé.',
 
   'save.tags': 'Mes tags',
   'save.tagA11y': 'Tag {name}',
