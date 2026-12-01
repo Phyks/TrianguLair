@@ -113,6 +113,9 @@ export const fr: Messages = {
   'settings.sharingDefaultHint': 'Ce réglage ne modifie pas les lieux existants. Vous pouvez choisir une autre audience avant chaque enregistrement.',
   'settings.sharingDisclosureTitle': 'Activer le partage par défaut ?',
   'settings.sharingDisclosureBody': 'Les lieux déjà visibles par vos amis le resteront. Modifiez chaque lieu individuellement pour le rendre privé.',
+  'settings.sharingDisclosureContinue': 'J’ai compris — continuer',
+  'import.preview.audience': 'Enregistrements nouveaux ou modifiés : {friends} visibles par vos amis, {private} privés. Les enregistrements existants gardent leur audience actuelle.',
+  'import.preview.audienceDefault': '{count} élément(s) sans métadonnée de visibilité utiliseront votre réglage « {audience} ».',
 
   'save.tags': 'Mes tags',
   'save.tagA11y': 'Tag {name}',

@@ -30,6 +30,7 @@ import { Banner, Button, Pill, SectionTitle } from './ui';
 import { RatingBadge } from './RatingStars';
 import { tagPath } from '../tags/tree';
 import { detectLanguage } from '../translation/detect';
+import { sharingDefault } from '../privacy/sharingPreference';
 
 /** Refresh the OSM data of a place at most this often when its card opens. */
 const REFRESH_AFTER_MS = 7 * 24 * 3600_000;
@@ -172,7 +173,7 @@ export function PlaceCard({ placeId, onClose, onDeleted }: Props) {
 
   const addToMine = () => {
     const facts = lookup(placeId);
-    mutate((s) => s.putSave({ place, tagIds: facts?.tagIds ?? [], mainTagId: facts?.tagIds[0] ?? null }));
+    mutate((s) => s.putSave({ place, tagIds: facts?.tagIds ?? [], mainTagId: facts?.tagIds[0] ?? null, sharing: sharingDefault() }));
     // Just saved: straight to editing (tags, status), as after adding a place.
     setMode('manage');
   };

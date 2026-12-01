@@ -35,6 +35,8 @@ import { NextcloudConnect } from '../../storage/NextcloudConnect';
 import { useStorage } from '../../storage/StorageProvider';
 import { safeReturn } from '../../storage/useStorageForSharing';
 import { s3AccessKeyPolicy } from '../../storage/fixes';
+import { getSetting, setSetting } from '../../data/deviceSettings';
+import { SHARING_ENABLED_NOTICE_KEY } from '../../privacy/sharingPreference';
 
 const CHOICES: StorageChoice[] = ['nextcloud', 'webdav', 's3', 'sftp', 'https'];
 
@@ -63,6 +65,7 @@ function SetupScreen() {
   const [error, setError] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
   const [sftpInfo, setSftpInfo] = useState(false);
+  const [sharingDisclosureAccepted, setSharingDisclosureAccepted] = useState(() => getSetting(SHARING_ENABLED_NOTICE_KEY) === 'seen');
 
   const built = useMemo(() => buildConfig(draft), [draft]);
   const problemsFor = (f: DraftField): DraftProblem[] => built.problems.filter((p) => p.field === f && (showProblems || p.level === 'warning'));
@@ -262,7 +265,21 @@ function SetupScreen() {
                   {!current ? (
                     <Section title={t('storage.setup.certifyTitle')}>
                       <Muted>{t('storage.setup.certifyHelp')}</Muted>
-                      <MasterKeyPrompt actionLabel={t('storage.setup.use')} busy={busy} onReady={(m) => void use(m)} testID="setup-master" />
+                      {!sharingDisclosureAccepted ? (
+                        <View testID="first-sharing-disclosure" accessibilityRole="alert">
+                          <Muted>{t('settings.sharingDisclosureBody')}</Muted>
+                          <Button
+                            label={t('settings.sharingDisclosureContinue')}
+                            onPress={() => {
+                              setSetting(SHARING_ENABLED_NOTICE_KEY, 'seen');
+                              setSharingDisclosureAccepted(true);
+                            }}
+                            testID="first-sharing-disclosure-continue"
+                          />
+                        </View>
+                      ) : (
+                        <MasterKeyPrompt actionLabel={t('storage.setup.use')} busy={busy} onReady={(m) => void use(m)} testID="setup-master" />
+                      )}
                     </Section>
                   ) : (
                     <Button label={willMove ? t('storage.setup.planMove') : t('storage.setup.save')} onPress={() => void use()} testID="setup-use" />

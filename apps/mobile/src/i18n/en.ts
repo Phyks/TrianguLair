@@ -114,6 +114,9 @@ export const en: Messages = {
   'settings.sharingDefaultHint': 'This default does not change existing places. You can choose a different audience before each save.',
   'settings.sharingDisclosureTitle': 'Enable sharing by default?',
   'settings.sharingDisclosureBody': 'Existing places already visible to friends will remain visible. Change them individually if you want to make them private.',
+  'settings.sharingDisclosureContinue': 'I understand — continue',
+  'import.preview.audience': 'New or updated saves: {friends} visible to friends, {private} private. Existing saves keep their current audience.',
+  'import.preview.audienceDefault': '{count} item(s) have no visibility metadata; this import will use your “{audience}” default.',
 
   'save.tags': 'My tags',
   'save.tagA11y': 'Tag {name}',
