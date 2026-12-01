@@ -106,7 +106,7 @@ function SyncScreen() {
               {publicAction && (
                 <View style={{ gap: 8 }} testID="sync-public-action">
                   <Banner tone="warning">{t(publicAction.action === 'withdraw' ? 'sync.public.withdraw' : 'sync.public.publish')}</Banner>
-                  <Text style={[styles.muted, { color: c.text }]} selectable maxFontSizeMultiplier={2}>
+                    <Text style={[styles.muted, { color: c.text }]} selectable maxFontSizeMultiplier={2} testID="sync-public-instructions">
                     {t('sync.public.instructions', { path: publicAction.path, url: publicAction.url ?? t('sync.public.noUrl') })}
                   </Text>
                   {!publicAction.url && <Banner tone="warning">{t('sync.public.noCertifiedUrl')}</Banner>}

@@ -74,6 +74,7 @@ import { MAX_CONTACT_NAME, VALUE_CONTACT_NAMES, VALUE_PROFILE, VALUE_STORAGE } f
 import { parseConfig, sameWriteTarget, type StorageConfig } from '../storage/config';
 import type { OpenInvitationSummary, StorageAccess, StorageMoveHooks } from '../storage/interfaces';
 import type { SyncKeys } from './keys';
+import { publicFetch as platformPublicFetch } from './publicFetch';
 import { confirmInFilter } from '../lists/sharing';
 import { invitationsLogLine, logLine } from './problems';
 import { WhatsNewLog } from './whatsNew';
@@ -287,7 +288,7 @@ export class SyncController implements StorageMoveHooks {
       device: k.device,
       ...(write && { storage: write }),
       readAdapter: (loc) => this.readAdapter(loc),
-      ...(this.d.publicFetch && { publicFetch: this.d.publicFetch }),
+      publicFetch: this.d.publicFetch ?? platformPublicFetch,
       online: () => this.online,
       friendKeys: (owner) => this.keysFor(owner),
       media: this.media,

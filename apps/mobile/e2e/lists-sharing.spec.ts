@@ -15,6 +15,7 @@
  */
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { readFile } from 'node:fs/promises';
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 
 import { autostart, expect, jump, preparePage, test } from './helpers';
@@ -28,6 +29,7 @@ const LIST = 'Marais evenings';
 
 let proxy: http.Server | null = null;
 let proxyUrl = '';
+const syntheticPublicFiles = new Map<string, Buffer>();
 
 async function davUp(): Promise<boolean> {
   try {
@@ -90,6 +92,15 @@ async function context(browser: Browser, viewport = { width: 390, height: 844 })
     const url = route.request().url().replace(FRIENDS, DAV);
     const r = await route.fetch({ url, headers: {} });
     await route.fulfill({ response: r, headers: { ...r.headers(), 'access-control-allow-origin': '*', 'access-control-expose-headers': 'ETag' } });
+  });
+  await page.route(`${FRIENDS}/pub/**/public/lists.geojson`, async (route) => {
+    const body = syntheticPublicFiles.get(route.request().url());
+    await route.fulfill({
+      status: body ? 200 : 404,
+      contentType: 'application/geo+json',
+      headers: { 'access-control-allow-origin': '*', 'cache-control': 'no-store' },
+      body: body ?? '',
+    });
   });
   // "View on uMap" must not reach the real uMap from a test.
   await ctx.route('https://umap.openstreetmap.fr/**', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<title>uMap</title>' }));
@@ -258,20 +269,34 @@ test('link-only list: followed without being a contact, cut by a new link; publi
     await shot(b, 'phone-fr-list-follow-preview.png');
   }
 
-  // Anna makes the list public: a warning first, then the file and "View on uMap".
+  // Anna makes the list public. No link is exposed until manual export/upload/read-back is complete.
   await a.getByTestId('share-visibility').getByText('Public', { exact: true }).click();
   await expect(a.getByTestId('share-public-warning')).toBeVisible();
   await shot(a, 'phone-list-public-warning.png');
   await a.getByTestId('share-public-warning-confirm').click();
+  await expect(a.getByTestId('share-public-pending')).toBeVisible({ timeout: 60_000 });
+  await expect(a.getByTestId('share-public-link-link')).toHaveCount(0);
+  await a.goto(autostart('/sync'));
+  await expect(a.getByTestId('sync-public-action')).toBeVisible({ timeout: 60_000 });
+  const downloadWait = a.waitForEvent('download');
+  await a.getByTestId('sync-public-export').click();
+  const download = await downloadWait;
+  const exported = await readFile((await download.path())!);
+  const syntheticUrl = `${anna.location}public/lists.geojson`;
+  syntheticPublicFiles.set(syntheticUrl, exported);
+  // This is the explicit host upload in the synthetic fixture; the read-back still runs through the app UI.
+  await expect(a.getByTestId('sync-public-verify')).toBeVisible();
+  await a.getByTestId('sync-public-verify').click();
+  await expect(a.getByTestId('sync-public-action')).toHaveCount(0, { timeout: 60_000 });
+  await a.goto(autostart('/lists'));
+  await a.getByTestId('share-list').click();
   await expect(a.getByTestId('share-public-ready')).toBeVisible({ timeout: 60_000 });
   await expect(a.getByTestId('share-busy')).toHaveCount(0, { timeout: 60_000 });
   await expect(a.getByTestId('share-failed')).toHaveCount(0);
   const file = (await a.getByTestId('share-public-file-link').textContent())!;
   expect(file).toBe(`${anna.location}public/lists.geojson`);
   // The file opens and is valid GeoJSON with the ODbL notice.
-  const res = await anna.ctx.request.get(file.replace(FRIENDS, DAV));
-  expect(res.status()).toBe(200);
-  const geo = (await res.json()) as { type: string; attribution: string; license: { name: string }; features: { type: string; geometry: { type: string }; properties: { name: string; list_name: string; _umap_options: { color: string } } }[] };
+  const geo = JSON.parse(exported.toString('utf8')) as { type: string; attribution: string; license: { name: string }; features: { type: string; geometry: { type: string }; properties: { name: string; list_name: string; _umap_options: { color: string } } }[] };
   expect(geo.type).toBe('FeatureCollection');
   expect(geo.attribution).toContain('© OpenStreetMap contributors');
   expect(geo.license.name).toBe('ODbL-1.0');
@@ -348,10 +373,26 @@ test('link-only list: followed without being a contact, cut by a new link; publi
     await b.setViewportSize({ width: 390, height: 844 });
   }
 
+  // An unfinished withdrawal remains a visible, actionable task after a browser reload.
+  await a.goto(autostart('/lists'));
+  await a.getByTestId('share-list').click();
+  await a.getByTestId('share-visibility').getByText('Link only', { exact: true }).click();
+  await syncNow(a);
+  await expect(a.getByTestId('sync-public-action')).toBeVisible();
+  await a.reload();
+  await a.goto(autostart('/sync'));
+  await expect(a.getByTestId('sync-public-action')).toBeVisible({ timeout: 30_000 });
+  await expect(a.getByTestId('sync-public-verify')).toBeVisible();
+  syntheticPublicFiles.delete(syntheticUrl);
+  await a.getByTestId('sync-public-verify').click();
+  await expect(a.getByTestId('sync-public-action')).toContainText('origin', { timeout: 30_000 });
+  await expect(a.getByTestId('sync-public-instructions')).toContainText('revoke their write credentials');
+
   expect(anna.errors).toEqual([]);
   expect(ben.errors).toEqual([]);
   await anna.ctx.close();
   await ben.ctx.close();
+  syntheticPublicFiles.delete(syntheticUrl);
 });
 
 test('without a storage, sharing a list asks for one and comes back', async ({ page }) => {

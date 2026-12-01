@@ -361,7 +361,7 @@ describe('public lists', () => {
 
   it('rechecks desired bytes after anonymous read-back and turns an escaped stale export into withdrawal work', async () => {
     const w = new World();
-    const a = addDevice(w, makeUser(w, 'conflicting-public'));
+    const a = addDevice(w, makeUser(w, 'conflicting-public'), { sqliteState: true });
     a.store.putSave({ place: point(93, 'Public entry') });
     const list = a.store.createList({ name: 'Soon private', kind: 'manual', visibility: 'public' });
     a.store.addToList(list, 'osm:node/93');
@@ -379,6 +379,47 @@ describe('public lists', () => {
     expect(withdrawal.action).toBe('withdraw');
     expect(withdrawal.bytes).toHaveLength(0);
     expect(withdrawal.url).toBe(action.url);
+    const restartedState = new SqliteStateStore(a.driver);
+    expect(restartedState.get('own:public-pending')).toMatchObject({
+      action: 'withdraw', state: 'action-required', url: action.url, path: 'public/lists.geojson',
+    });
+  });
+
+  it('refuses redirect responses and leaves the public action actionable', async () => {
+    const w = new World();
+    const a = addDevice(w, makeUser(w, 'redirect-public'));
+    a.store.putSave({ place: point(98, 'Public entry') });
+    const list = a.store.createList({ name: 'Public', kind: 'manual', visibility: 'public' });
+    a.store.addToList(list, 'osm:node/98');
+    await a.engine.sync();
+    const action = a.engine.own!.pendingPublicPublication()!;
+    a.engine.own!.exportPendingPublicFile(action.id);
+    await expect(a.engine.own!.verifyPendingPublicAction(action.id, async () =>
+      ({ status: 200, url: 'https://elsewhere.example/file', redirected: true, body: null } as Response),
+    )).rejects.toThrow(/redirected/);
+    expect(a.engine.own!.pendingPublicPublication()).toMatchObject({ id: action.id, state: 'action-required' });
+    expect(a.engine.own!.index!.public).toBeUndefined();
+  });
+
+  it('retains the other list when withdrawing one from an already published aggregate', async () => {
+    const w = new World();
+    const a = addDevice(w, makeUser(w, 'partial-withdrawal'));
+    a.store.putSave({ place: point(99, 'Visible') });
+    const withdrawn = a.store.createList({ name: 'Withdrawn', kind: 'manual', visibility: 'public' });
+    a.store.addToList(withdrawn, 'osm:node/99');
+    const retained = a.store.createList({ name: 'Retained', kind: 'manual', visibility: 'public' });
+    a.store.addToList(retained, 'osm:node/99');
+    await a.engine.sync();
+    await completeManualPublicAction(a);
+
+    a.store.updateList(withdrawn, { visibility: 'link' });
+    await a.engine.sync();
+    const pending = a.engine.own!.pendingPublicPublication()!;
+    expect(pending.action).toBe('publish');
+    expect(JSON.parse(new TextDecoder().decode(pending.bytes)).triangulair.lists.map((l: { id: string }) => l.id)).toEqual([retained]);
+    await completeManualPublicAction(a);
+    const bytes = (await a.user.storage.get('public/lists.geojson'))!.data;
+    expect(JSON.parse(new TextDecoder().decode(bytes)).triangulair.lists.map((l: { id: string }) => l.id)).toEqual([retained]);
   });
 
   it('refuses to sign after another publication advances the owner index during anonymous verification', async () => {
