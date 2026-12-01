@@ -14,7 +14,8 @@ import type { Page } from '@playwright/test';
 
 import { acceptFirstSharingDisclosure, autostart, expect, test } from './helpers';
 
-const DAV = 'http://127.0.0.1:8081';
+const DAV = (process.env['STORAGE_E2E_DAV_URL'] ?? 'http://127.0.0.1:8081').replace(/\/+$/, '');
+const davEndpoint = new URL(DAV);
 const AUTH = 'Basic ' + Buffer.from('alice:s3cret').toString('base64');
 const FRIENDS = 'https://friends.triangulair.test';
 
@@ -45,7 +46,7 @@ test.beforeAll(async () => {
       res.end();
       return;
     }
-    const up = http.request({ host: '127.0.0.1', port: 8081, path: req.url, method: req.method, headers: { ...req.headers, host: '127.0.0.1:8081' } }, (r) => {
+    const up = http.request({ hostname: davEndpoint.hostname, port: davEndpoint.port, path: req.url, method: req.method, headers: { ...req.headers, host: davEndpoint.host } }, (r) => {
       // Apache's redirects (a folder without its trailing slash) name itself: keep them on the proxy,
       // or the browser leaves it and fails on CORS.
       const location = typeof r.headers.location === 'string' ? r.headers.location.replace(DAV, proxyUrl) : undefined;
@@ -67,7 +68,7 @@ test.afterAll(async () => {
 });
 
 test.beforeEach(async ({ page }) => {
-  test.skip(!proxy, 'Apache WebDAV on 127.0.0.1:8081 is not running (packages/storage/scripts/real-servers.sh)');
+  test.skip(!proxy, `Apache WebDAV at ${DAV} is not running`);
   // Friends' read address: anonymous GET on Apache's /pub alias, made readable by any origin.
   await page.route(`${FRIENDS}/**`, async (route) => {
     const url = route.request().url().replace(FRIENDS, DAV);
