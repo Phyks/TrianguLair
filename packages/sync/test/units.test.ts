@@ -348,6 +348,44 @@ describe('scheduler', () => {
     expect(runs.at(-1)).toBe('background');
   });
 
+  it('stop fences queued follow-up passes and waits for the active pass to drain', async () => {
+    let finish!: (report: SyncReport) => void;
+    const active = new Promise<SyncReport>((resolve) => { finish = resolve; });
+    const runs: string[] = [];
+    const s = new SyncScheduler({ run: async (reason) => { runs.push(reason); return active; } });
+    void s.appForeground('launch');
+    await Promise.resolve();
+    void s.pullToRefresh();
+    const drained = s.stop();
+    let complete = false;
+    void drained.then(() => { complete = true; });
+    await Promise.resolve();
+    expect(complete).toBe(false);
+    finish(ok());
+    await drained;
+    expect(complete).toBe(true);
+    expect(runs).toEqual(['launch']);
+  });
+
+  it('suspends sync through a durable update boundary and resumes only when abandoned', async () => {
+    let finish!: (report: SyncReport) => void;
+    const active = new Promise<SyncReport>((resolve) => { finish = resolve; });
+    const runs: string[] = [];
+    const s = new SyncScheduler({ run: async (reason) => { runs.push(reason); return active; } });
+    void s.appForeground('launch');
+    await Promise.resolve();
+    const suspended = s.suspend();
+    s.localChange();
+    await s.appForeground('foreground');
+    expect(runs).toEqual(['launch']);
+    finish(ok());
+    await suspended;
+    expect(runs).toEqual(['launch']);
+    await s.resumeAfterSuspend();
+    expect(runs).toEqual(['launch', 'foreground']);
+    s.stop();
+  });
+
   it('offline: changes wait, a pass runs when the network is back', async () => {
     const ft = fakeTimers();
     const runs: string[] = [];

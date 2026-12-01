@@ -7,6 +7,10 @@ All notable changes to TrianguLair are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Writable browser sessions now take an exclusive origin-wide Web Lock before identity setup. IndexedDB reads and writes fail visibly instead of being treated as an empty install or successful save; write status can be retried or downloaded as a recovery snapshot, and update reload waits for a durable commit unless the user explicitly chooses the informed recovery path.
+
 ### Documentation
 
 - Added the T-400 proposed production contracts for storage ownership/deletion/public publication, backup scope,
