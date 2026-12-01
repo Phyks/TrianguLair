@@ -20,6 +20,7 @@ import { checkStoredIdentity, createIdentity, parseDeviceKeys, parseIdentityReco
 import { encodeRecoveryCopy, parseRecoveryCopy, sealRecoveryCopy } from './recovery';
 import { openSecretStore, type SecretStore } from './secretStore';
 import { registerBrowserWriterDrain } from '../data/browserWriterDrain';
+import { currentBrowserWriterGeneration } from '../data/browserWriterDrain';
 import { closeBrowserWriterOperations, fenceBrowserWrites, trackBrowserWriterOperation } from '../data/browserWriteFence';
 
 export interface Profile {
@@ -163,7 +164,8 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
-    const openingStore = openSecretStore();
+    const generation = currentBrowserWriterGeneration();
+    const openingStore = trackBrowserWriterOperation(() => openSecretStore(), { generation });
     const closeSecrets = async () => {
       const store = await openingStore.catch(() => null);
       await store?.dispose?.();
@@ -293,6 +295,7 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
 
   const api = useMemo<IdentityApi>(
     () => {
+      const generation = currentBrowserWriterGeneration();
       const raw: IdentityApi = {
       state,
       secrets,
@@ -447,7 +450,7 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
           const value: unknown = Reflect.get(target, property, receiver);
           if (typeof value !== 'function') return value;
           return (...args: unknown[]) =>
-            trackBrowserWriterOperation(() => Reflect.apply(value, target, args));
+            trackBrowserWriterOperation(() => Reflect.apply(value, target, args), { generation });
         },
       });
     },

@@ -1,5 +1,13 @@
 /** Ordered by dependency: stop producers, fence secrets, then flush/close the DB sink. */
 export type BrowserWriterPhase = 'quiesce' | 'identity' | 'database';
+export interface BrowserWriteFenceState {
+  closing: boolean;
+  closed: boolean;
+  activeOperations: number;
+  activeWrites: number;
+  temporaryOwners: Set<symbol>;
+  idleWaiters: Set<() => void>;
+}
 interface Entry {
   phase: BrowserWriterPhase;
   drain: () => Promise<void>;
@@ -16,10 +24,12 @@ export interface BrowserWriterGeneration {
   frozen: boolean;
   draining: Promise<void> | null;
   cleanupBatch: Promise<void> | null;
+  readonly writeFence: BrowserWriteFenceState;
 }
 
 let currentGeneration: BrowserWriterGeneration | null = null;
 let writerLeaseRequired = false;
+const nativeWriteFence = createWriteFenceState();
 const nativeDepartures = new Set<Entry>();
 let nativeCleanup: Promise<void> | null = null;
 const nativePending = new Set<Entry>();
@@ -28,7 +38,22 @@ const nativePending = new Set<Entry>();
 export function beginBrowserWriterGeneration(): BrowserWriterGeneration {
   if (currentGeneration) throw new Error('Previous browser writer generation has not drained');
   writerLeaseRequired = true;
-  return (currentGeneration = { entries: new Set(), pending: new Set(), frozen: false, draining: null, cleanupBatch: null });
+  return (currentGeneration = {
+    entries: new Set(), pending: new Set(), frozen: false, draining: null, cleanupBatch: null,
+    writeFence: createWriteFenceState(),
+  });
+}
+
+export function currentBrowserWriterGeneration(): BrowserWriterGeneration | null {
+  return currentGeneration;
+}
+
+export function isBrowserWriterLeaseRequired(): boolean {
+  return writerLeaseRequired;
+}
+
+function createWriteFenceState(): BrowserWriteFenceState {
+  return { closing: false, closed: false, activeOperations: 0, activeWrites: 0, temporaryOwners: new Set(), idleWaiters: new Set() };
 }
 
 export function registerBrowserWriterDrain(

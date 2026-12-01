@@ -18,7 +18,8 @@
  * hold real secrets anyway.
  */
 import type { SecretKey, SecretStore } from './secretStore.types';
-import { assertBrowserWritesAllowed, trackBrowserWriterOperation } from '../data/browserWriteFence';
+import { currentBrowserWriterGeneration } from '../data/browserWriterDrain';
+import { trackBrowserWriterOperation } from '../data/browserWriteFence';
 
 const DB_NAME = 'triangulair-secrets';
 const STORE = 'secrets';
@@ -109,6 +110,7 @@ interface Sealed {
 }
 
 export async function openSecretStore(): Promise<SecretStore> {
+  const generation = currentBrowserWriterGeneration();
   const db = await openIdb();
   let closing = false;
   const ensureOpen = () => {
@@ -134,15 +136,13 @@ export async function openSecretStore(): Promise<SecretStore> {
         return v;
       },
       set: (k, v) => trackBrowserWriterOperation(async () => {
-        assertBrowserWritesAllowed();
         ensureOpen();
         await request(db, 'readwrite', (s) => s.put(v, k));
-      }),
+      }, { kind: 'write', allowInFlightWrite: true, generation }),
       remove: (k) => trackBrowserWriterOperation(async () => {
-        assertBrowserWritesAllowed();
         ensureOpen();
         await request(db, 'readwrite', (s) => s.delete(k));
-      }),
+      }, { kind: 'write', allowInFlightWrite: true, generation }),
       dispose,
     };
   }
@@ -167,20 +167,18 @@ export async function openSecretStore(): Promise<SecretStore> {
     },
     async set(k, value) {
       return trackBrowserWriterOperation(async () => {
-        assertBrowserWritesAllowed();
         ensureOpen();
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const ct = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(k) }, key, enc.encode(value));
         ensureOpen();
         await request(db, 'readwrite', (s) => s.put({ iv, ct } satisfies Sealed, k));
-      });
+      }, { kind: 'write', allowInFlightWrite: true, generation });
     },
     async remove(k) {
       return trackBrowserWriterOperation(async () => {
-        assertBrowserWritesAllowed();
         ensureOpen();
         await request(db, 'readwrite', (s) => s.delete(k));
-      });
+      }, { kind: 'write', allowInFlightWrite: true, generation });
     },
     dispose,
   };

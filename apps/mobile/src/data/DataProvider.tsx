@@ -17,6 +17,7 @@ import { getSetting, setSetting } from './deviceSettings';
 import { openAppStore, type AppStore } from './openStore';
 import { registerBrowserWriterDrain } from './browserWriterDrain';
 import { fenceBrowserWrites } from './browserWriteFence';
+import { openAfterDatabaseCleanup } from './databaseOpenLifecycle';
 
 export interface DataState {
   store: DataStore;
@@ -82,13 +83,19 @@ export function DataProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     let opened: AppStore | null = null;
     const previousCleanup = databaseCleanup.current;
-    const opening = (previousCleanup ? previousCleanup() : Promise.resolve()).then(() => openAppStore(meId, movedFrom(), secrets));
+    const pendingOpen = openAfterDatabaseCleanup(
+      previousCleanup ? previousCleanup() : Promise.resolve(),
+      () => cancelled,
+      () => openAppStore(meId, movedFrom(), secrets),
+    );
+    const opening = pendingOpen.promise;
     const unregisterDrain = registerBrowserWriterDrain('database', async () => {
-      const app = opened ?? await opening.catch(() => null);
+      const app = opened ?? (pendingOpen.hasStarted() ? await opening.catch(() => null) : null);
       if (app?.dispose) await app.dispose();
     });
     opening
       .then((app) => {
+        if (!app) return;
         opened = app;
         if (cancelled) {
           return;
@@ -142,7 +149,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       const cleanup = unregisterDrain();
       // If opening depended on an older failed flush, retain that retryable
       // cleanup instead of replacing it with this unopened attempt's no-op.
-      if (!previousCleanup || opened) databaseCleanup.current = unregisterDrain;
+      if (!previousCleanup || pendingOpen.hasStarted()) databaseCleanup.current = unregisterDrain;
       void cleanup.catch((error: unknown) => console.error('Could not drain the previous browser database before replacement', error));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

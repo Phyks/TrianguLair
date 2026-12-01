@@ -1,39 +1,77 @@
 import initSqlJs from 'sql.js';
 import { describe, expect, it } from 'vitest';
 
-import { assertBrowserWritesAllowed, fenceBrowserWrites, trackBrowserWriterOperation } from './browserWriteFence';
+import { assertBrowserWritesAllowed, closeBrowserWriterOperations, fenceBrowserWrites, trackBrowserWriterOperation } from './browserWriteFence';
+import { beginBrowserWriterGeneration, drainBrowserWriters } from './browserWriterDrain';
 import { SqlJsDriver } from './sqljsDriver';
 
 const SQL = await initSqlJs();
 
 describe('browser write fence', () => {
-  it('waits for delayed async operations, rejects new ones, fences direct driver writes, and resumes on failure', async () => {
+  it('shares fence waits, authorizes nested writes, cannot reopen a closing lease, and resets for the next lease', async () => {
+    const first = beginBrowserWriterGeneration();
     let finish!: () => void;
     const delayed = new Promise<void>((resolve) => { finish = resolve; });
     const completed: string[] = [];
     const active = trackBrowserWriterOperation(async () => {
       await delayed;
-      completed.push('persisted');
-    });
+      await trackBrowserWriterOperation(() => { completed.push('persisted'); }, {
+        kind: 'write',
+        allowInFlightWrite: true,
+        generation: first,
+      });
+    }, { generation: first });
 
-    let released!: () => void;
-    let fenceReady = false;
-    const requested = fenceBrowserWrites().then((release) => { released = release; fenceReady = true; });
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    let readyA = false;
+    let readyB = false;
+    const fenceA = fenceBrowserWrites().then((release) => { releaseA = release; readyA = true; });
+    const fenceB = fenceBrowserWrites().then((release) => { releaseB = release; readyB = true; });
     await Promise.resolve();
     expect(completed).toEqual([]);
-    expect(fenceReady).toBe(false);
-    expect(() => trackBrowserWriterOperation(() => completed.push('late'))).toThrow(/paused/);
+    expect(readyA).toBe(false);
+    expect(readyB).toBe(false);
+    expect(() => trackBrowserWriterOperation(() => completed.push('late'), { generation: first })).toThrow(/paused/);
 
     finish();
     await active;
-    await requested;
+    await Promise.all([fenceA, fenceB]);
     expect(completed).toEqual(['persisted']);
 
     const driver = new SqlJsDriver(new SQL.Database());
     expect(() => driver.run('CREATE TABLE fence_test (value TEXT)')).toThrow(/paused/);
-    released();
+    releaseA();
+    expect(() => driver.run('CREATE TABLE fence_test (value TEXT)')).toThrow(/paused/);
+    releaseB();
     driver.run('CREATE TABLE fence_test (value TEXT)');
-    expect(() => assertBrowserWritesAllowed()).not.toThrow();
+    expect(() => assertBrowserWritesAllowed(first)).not.toThrow();
     driver.close();
+
+    await drainBrowserWriters(first);
+    const second = beginBrowserWriterGeneration();
+    await trackBrowserWriterOperation(() => 'new lease', { generation: second });
+
+    let finishClose!: () => void;
+    const delayedClose = new Promise<void>((resolve) => { finishClose = resolve; });
+    const closingOperation = trackBrowserWriterOperation(async () => {
+      await delayedClose;
+      await trackBrowserWriterOperation(() => { completed.push('closed-generation nested write'); }, {
+        kind: 'write', allowInFlightWrite: true, generation: second,
+      });
+    }, { generation: second });
+    let releaseTemporary!: () => void;
+    const temporary = fenceBrowserWrites().then((release) => { releaseTemporary = release; });
+    const permanentClose = closeBrowserWriterOperations();
+    expect(() => trackBrowserWriterOperation(() => 'late', { generation: second })).toThrow(/paused/);
+    finishClose();
+    await Promise.all([closingOperation, temporary, permanentClose]);
+    releaseTemporary();
+    expect(() => trackBrowserWriterOperation(() => 'reopened', { generation: second })).toThrow(/paused/);
+
+    await drainBrowserWriters(second);
+    const third = beginBrowserWriterGeneration();
+    expect(trackBrowserWriterOperation(() => 'fresh lease', { generation: third })).toBe('fresh lease');
+    await drainBrowserWriters(third);
   });
 });
