@@ -163,7 +163,7 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     const openingStore = openSecretStore();
-    const unregisterDrain = registerBrowserWriterDrain(async () => {
+    const unregisterDrain = registerBrowserWriterDrain('identity', async () => {
       const store = await openingStore.catch(() => null);
       await store?.dispose?.();
     });
@@ -233,7 +233,6 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
       unregisterDrain();
-      secretsRef.current?.dispose?.();
       secretsRef.current = null;
     };
   }, []);

@@ -90,8 +90,26 @@ export function startPwa(): void {
 export async function applyUpdate(beforeReload?: () => Promise<void>): Promise<void> {
   await beforeReload?.();
   reloading = true;
-  if (waiting) waiting.postMessage({ type: 'skip-waiting' });
-  else window.location.reload();
+  const sw = waiting;
+  if (!sw) {
+    window.location.reload();
+    return new Promise<void>(() => {});
+  }
+  await new Promise<void>((resolve, reject) => {
+    const registration = navigator.serviceWorker;
+    const timeout = window.setTimeout(() => {
+      registration.removeEventListener('controllerchange', changed);
+      reloading = false;
+      reject(new Error('The updated service worker did not take control'));
+    }, 20_000);
+    const changed = () => {
+      window.clearTimeout(timeout);
+      registration.removeEventListener('controllerchange', changed);
+      resolve();
+    };
+    registration.addEventListener('controllerchange', changed, { once: true });
+    sw.postMessage({ type: 'skip-waiting' });
+  });
 }
 
 function storageManager(): StorageManager | null {

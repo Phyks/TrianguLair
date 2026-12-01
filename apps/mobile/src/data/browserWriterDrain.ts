@@ -1,19 +1,39 @@
-/** Lifecycle drains registered by the personal-app writers before the origin lease is released. */
-const drains = new Set<() => Promise<void>>();
+/** Ordered by dependency: stop producers, then fence secrets, then flush/close the DB sink. */
+export type BrowserWriterPhase = 'quiesce' | 'identity' | 'database';
+interface DrainEntry {
+  phase: BrowserWriterPhase;
+  drain: () => Promise<void>;
+  active: boolean;
+}
 
-export function registerBrowserWriterDrain(drain: () => Promise<void>): () => void {
-  drains.add(drain);
+const drains = new Set<DrainEntry>();
+let draining: Promise<void> | null = null;
+
+export function registerBrowserWriterDrain(phase: BrowserWriterPhase, drain: () => Promise<void>): () => void {
+  const entry: DrainEntry = { phase, drain, active: true };
+  drains.add(entry);
   return () => {
-    // Begin draining on disposal, but keep it registered until it settles so a
-    // parent lease release cannot race the database commit.
-    const pending = drain().catch((error: unknown) => {
+    entry.active = false;
+    void drainBrowserWriters().catch((error: unknown) => {
       console.error('Browser writer could not drain before disposal', error);
-      throw error;
     });
-    void pending.finally(() => drains.delete(drain)).catch(() => {});
   };
 }
 
 export async function drainBrowserWriters(): Promise<void> {
-  await Promise.all([...drains].map((drain) => drain()));
+  if (draining) return draining;
+  const run = async () => {
+    for (const phase of ['quiesce', 'identity', 'database'] as const) {
+      const entries = [...drains].filter((entry) => entry.phase === phase);
+      await Promise.all(entries.map((entry) => entry.drain()));
+    }
+    for (const entry of drains) if (!entry.active) drains.delete(entry);
+  };
+  const current = run();
+  draining = current;
+  try {
+    await current;
+  } finally {
+    if (draining === current) draining = null;
+  }
 }

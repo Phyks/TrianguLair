@@ -36,6 +36,7 @@ export interface DataState {
   flush: () => Promise<void>;
   retryDurability: () => Promise<void>;
   exportSnapshot: () => Uint8Array;
+  quiesceWrites: () => () => void;
 }
 
 /** Listeners of my own edits (the sync scheduler publishes them, debounced). */
@@ -63,6 +64,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<Status>({ kind: 'loading' });
   const [openAttempt, setOpenAttempt] = useState(0);
   const [version, setVersion] = useState(0);
+  const writesQuiesced = useRef(false);
   const tRef = useRef(t);
   tRef.current = t;
   const { state: identity, secrets } = useIdentity();
@@ -78,7 +80,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     let opened: AppStore | null = null;
     const opening = openAppStore(meId, movedFrom(), secrets);
-    const unregisterDrain = registerBrowserWriterDrain(async () => {
+    const unregisterDrain = registerBrowserWriterDrain('database', async () => {
       const app = opened ?? await opening.catch(() => null);
       if (app?.dispose) await app.dispose();
     });
@@ -86,7 +88,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
       .then((app) => {
         opened = app;
         if (cancelled) {
-          if (app.dispose) void app.dispose().catch((error: unknown) => console.error('Could not close cancelled browser database open', error));
           return;
         }
         // First launch: the starter tags only (beta feedback: no sample places in real users' data).
@@ -162,6 +163,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
   }, [app, profile?.name, profile?.avatar]);
   const mutate = useCallback(
     <T,>(fn: (store: DataStore) => T): T => {
+      if (writesQuiesced.current) throw new Error('data writes are quiesced for a browser lifecycle transition');
       if (!app) throw new Error('data store not ready');
       const before = lastChunk(app.store);
       try {
@@ -177,7 +179,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
 
   const value = useMemo<DataState | null>(
-    () => (app ? { store: app.store, repo: app.store.repo, version, persistence: app.persistence, durability, encryption: app.encryption, mutate, refresh, erase: () => app.erase(), flush: () => app.flush(), retryDurability: () => app.retryDurability?.() ?? app.flush(), exportSnapshot: () => app.exportSnapshot?.() ?? (() => { throw new Error('Database export is unavailable'); })() } : null),
+    () => (app ? { store: app.store, repo: app.store.repo, version, persistence: app.persistence, durability, encryption: app.encryption, mutate, refresh, erase: () => app.erase(), flush: () => app.flush(), retryDurability: () => app.retryDurability?.() ?? app.flush(), exportSnapshot: () => app.exportSnapshot?.() ?? (() => { throw new Error('Database export is unavailable'); })(), quiesceWrites: () => { writesQuiesced.current = true; return () => { writesQuiesced.current = false; }; } } : null),
     [app, version, durability, mutate, refresh],
   );
 

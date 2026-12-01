@@ -12,6 +12,7 @@ import { Button } from '../components/ui';
 import { useMaybeData } from '../data/DataProvider';
 import { useUiColors } from '../hooks/useUiColors';
 import { useI18n } from '../i18n';
+import { useMaybeSync } from '../sync/SyncProvider';
 import { PWA_ENABLED, applyUpdate, pwaState, startPwa, subscribePwa } from './pwa';
 
 export function PwaUpdatePrompt() {
@@ -24,6 +25,7 @@ export function PwaUpdatePrompt() {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const data = useMaybeData();
+  const sync = useMaybeSync();
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [snapshotRequested, setSnapshotRequested] = useState(false);
@@ -46,12 +48,18 @@ export function PwaUpdatePrompt() {
     if (busy) return;
     setBusy(true);
     setError(false);
+    const releaseDataFence = data?.quiesceWrites();
+    let resumeSync = () => {};
     try {
-      await applyUpdate(acceptRisk ? undefined : data?.flush);
+      if (sync) resumeSync = await sync.prepareForUpdate();
+      if (acceptRisk) exportSnapshot();
+      else await data?.flush();
+      await applyUpdate();
     } catch (e) {
       console.error('Could not commit browser data before update', e);
+      releaseDataFence?.();
+      resumeSync();
       setError(true);
-    } finally {
       setBusy(false);
     }
   };
@@ -65,7 +73,7 @@ export function PwaUpdatePrompt() {
     } finally { setBusy(false); }
   };
   return (
-    <View pointerEvents="box-none" style={[styles.wrap, { bottom: insets.bottom + 12 }]}>
+    <View pointerEvents={busy ? 'auto' : 'box-none'} style={[busy ? styles.updateFence : styles.wrap, { bottom: busy ? 0 : insets.bottom + 12 }]}>
       <View style={[styles.bar, { backgroundColor: c.surface, borderColor: c.border }]} accessibilityRole="alert" testID="pwa-update">
         <Text style={{ color: c.text, fontSize: 14, flexShrink: 1 }} maxFontSizeMultiplier={2}>
           {unsafe ? t('pwa.durability.failed') : pending ? t('pwa.durability.pending') : t('pwa.update')}
@@ -85,6 +93,7 @@ export function PwaUpdatePrompt() {
 }
 
 const styles = StyleSheet.create({
+  updateFence: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', padding: 16, backgroundColor: 'rgba(0,0,0,0.08)' },
   wrap: { position: 'absolute', left: 12, right: 12, alignItems: 'center' },
   bar: {
     width: '100%',

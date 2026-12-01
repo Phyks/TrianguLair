@@ -46,7 +46,8 @@ export async function openAppStore(meId: string, movedFrom: readonly string[] = 
 
   let timer: ReturnType<typeof setTimeout> | null = null;
   let driver: SqlJsDriver | null = null;
-  let persistent = files.persistent && !(interrupted && bytes === null);
+  let recoveryAcknowledged = !interrupted;
+  let persistent = files.persistent && recoveryAcknowledged;
   let erased = false;
   let revision = 0;
   let committedRevision = 0;
@@ -69,10 +70,10 @@ export async function openAppStore(meId: string, movedFrom: readonly string[] = 
       const ok = await files.save(snapshot);
       if (!ok) throw new Error('IndexedDB did not commit the database transaction');
       committedRevision = Math.max(committedRevision, savingRevision);
-      if (savingRevision === revision) {
+      if (recoveryAcknowledged && savingRevision === revision) {
         try { globalThis.localStorage?.removeItem(PENDING_KEY); } catch { /* diagnostic only */ }
       }
-      setDurability(committedRevision === revision ? 'clean' : 'pending');
+      setDurability(recoveryAcknowledged && committedRevision === revision ? 'clean' : 'pending');
     });
     commits = commits.catch((error: unknown) => {
       setDurability('failed');
@@ -117,6 +118,7 @@ export async function openAppStore(meId: string, movedFrom: readonly string[] = 
     persistent = false;
     (driver as SqlJsDriver | null)?.close();
     driver = null;
+    files.close();
     throw e;
   }
 
@@ -127,6 +129,7 @@ export async function openAppStore(meId: string, movedFrom: readonly string[] = 
   };
   const retryDurability = async () => {
     if (!files.persistent || erased) throw new Error('Persistent browser storage is unavailable');
+    recoveryAcknowledged = true;
     persistent = true;
     revision++;
     setDurability('pending');
@@ -146,18 +149,18 @@ export async function openAppStore(meId: string, movedFrom: readonly string[] = 
   const dispose = () => {
     if (disposal) return disposal;
     disposal = (async () => {
-      try {
-        await flush();
-      } finally {
-        if (typeof window !== 'undefined') window.removeEventListener('pagehide', onPageHide);
-        if (timer) clearTimeout(timer);
-        timer = null;
-        driver?.close();
-        driver = null;
-        files.close();
-      }
+      await flush();
+      if (typeof window !== 'undefined') window.removeEventListener('pagehide', onPageHide);
+      if (timer) clearTimeout(timer);
+      timer = null;
+      driver?.close();
+      driver = null;
+      files.close();
     })();
-    return disposal;
+    return disposal.catch((error: unknown) => {
+      disposal = null;
+      throw error;
+    });
   };
   return {
     store,
@@ -168,10 +171,16 @@ export async function openAppStore(meId: string, movedFrom: readonly string[] = 
       persistent = false;
       await commits.catch(() => {});
       if (typeof window !== 'undefined') window.removeEventListener('pagehide', onPageHide);
-      await files.remove();
+      try {
+        await files.remove();
+      } catch (error) {
+        setDurability('failed');
+        throw error;
+      }
       driver?.close();
       driver = null;
       files.close();
+      try { globalThis.localStorage?.removeItem(PENDING_KEY); } catch { /* diagnostic only */ }
       setDurability('clean');
     },
     // The web test build is not encrypted (sql.js has no SQLCipher); the settings say so.

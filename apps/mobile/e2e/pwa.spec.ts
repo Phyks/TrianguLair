@@ -167,7 +167,9 @@ test('same-origin tabs serialize the first launch and hand off the committed dat
   await expect(page.getByTestId('add-form')).toBeVisible();
   await page.getByTestId('save-place').click();
   await expect(page.getByTestId('place-card')).toBeVisible();
-  await expect.poll(async () => page.evaluate(() => localStorage.getItem('triangulair:browser-save-pending'))).toBeNull();
+  // Close while the debounced database snapshot is still pending. Ownership
+  // handoff must wait for the old writer's durable commit.
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('triangulair:browser-save-pending'))).toBe('1');
 
   await page.close();
   await expect(follower.getByTestId('map')).toBeVisible({ timeout: 30_000 });
@@ -259,8 +261,54 @@ test('an interrupted initial snapshot remains visibly pending and is not replace
   expect(persisted).toBeUndefined();
 });
 
+test('an interrupted save marker with an older committed image remains sticky through startup writes', async ({ page }) => {
+  await openMap(page, `${BASE}/`);
+  await jump(page, 48.8594, 2.3624, 16);
+  await page.getByTestId('open-add').click();
+  await page.getByTestId(`candidate-${NAME}`).click();
+  await page.getByTestId('save-place').click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('triangulair:browser-save-pending'))).toBeNull();
+  const committed = await page.evaluate(() => new Promise<number[]>((resolve, reject) => {
+    const req = indexedDB.open('triangulair', 1);
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction('files', 'readonly');
+      const get = tx.objectStore('files').get('main.sqlite');
+      get.onsuccess = () => resolve(Array.from(get.result as Uint8Array));
+      tx.oncomplete = () => db.close();
+    };
+  }));
+  expect(committed.length).toBeGreaterThan(0);
+  await page.addInitScript(() => {
+    if (new URLSearchParams(location.search).has('simulate-interrupted-save')) {
+      localStorage.setItem('triangulair:browser-save-pending', '1');
+    }
+  });
+  await page.goto(autostart(`${BASE}/?simulate-interrupted-save=1`));
+  await expect(page.getByTestId('map')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('pwa-durability-retry')).toBeVisible();
+  await page.waitForTimeout(800);
+  expect(await page.evaluate(() => localStorage.getItem('triangulair:browser-save-pending'))).toBe('1');
+  const after = await page.evaluate(() => new Promise<number[]>((resolve, reject) => {
+    const req = indexedDB.open('triangulair', 1);
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction('files', 'readonly');
+      const get = tx.objectStore('files').get('main.sqlite');
+      get.onsuccess = () => resolve(Array.from(get.result as Uint8Array));
+      tx.oncomplete = () => db.close();
+    };
+  }));
+  expect(after).toEqual(committed);
+});
+
 test('transient database read failure and a foreign stored value never become an empty overwrite', async ({ page }) => {
   await openMap(page, `${BASE}/`);
+  // Leave the app first so its pagehide flush cannot race this deliberate
+  // corruption of the only persisted image.
+  await page.goto(`${BASE}/missing-storage-test-page`);
   await page.evaluate(
     () => new Promise<void>((resolve, reject) => {
       const req = indexedDB.open('triangulair', 1);
@@ -274,7 +322,7 @@ test('transient database read failure and a foreign stored value never become an
       };
     }),
   );
-  await page.reload();
+  await page.goto(autostart(`${BASE}/`));
   await expect(page.getByTestId('data-gate')).toContainText(/places could not be opened|lieux sur cet appareil/);
   await page.getByTestId('data-retry').click();
   await expect(page.getByTestId('data-gate')).toBeVisible();
@@ -395,7 +443,11 @@ test('erase cancels pending web commits and leaves no database record to resurre
   await page.getByTestId('open-add').click();
   await page.getByTestId(`candidate-${NAME}`).click();
   await page.getByTestId('save-place').click();
+  if (await page.getByTestId('pwa-update-later').isVisible().catch(() => false)) {
+    await page.getByTestId('pwa-update-later').click();
+  }
   await page.goto(autostart(`${BASE}/delete-all`));
+  await page.addStyleTag({ content: '[data-testid="pwa-update"] { display:none !important }' });
   await page.getByTestId('delete-all-understand').click();
   await page.getByTestId('delete-all-word').fill('delete');
   await page.getByTestId('delete-all-go').click();
@@ -414,6 +466,10 @@ test('erase cancels pending web commits and leaves no database record to resurre
     };
   }));
   expect(saved).toBeUndefined();
+  await page.goto(autostart(`${BASE}/`));
+  await expect(page.getByTestId('map')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('pwa-durability-retry')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('triangulair:browser-save-pending'))).toBeNull();
 });
 
 test('the public page (/v#…) opens from the shell, offline too, and its file is never cached', async ({ page, context }) => {

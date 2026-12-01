@@ -85,6 +85,7 @@ export class SyncScheduler {
   private pending = 0;
   private inFlight: Promise<void> | null = null;
   private stopped = false;
+  private suspended = false;
   private again: SyncReason | null = null;
   private timer: unknown = null;
   private debounce: unknown = null;
@@ -109,6 +110,22 @@ export class SyncScheduler {
     return this.trigger(reason);
   }
 
+  /** Temporarily fence network work while a durable update boundary is prepared. */
+  async suspend(): Promise<void> {
+    if (this.stopped) return;
+    this.suspended = true;
+    this.clearTimers();
+    this.again = null;
+    await (this.inFlight ?? Promise.resolve());
+  }
+
+  /** Resume after an update attempt was abandoned before the page reload. */
+  resumeAfterSuspend(): Promise<void> {
+    if (this.stopped || !this.suspended) return Promise.resolve();
+    this.suspended = false;
+    return this.foreground ? this.trigger('foreground') : Promise.resolve();
+  }
+
   /** The app goes to the background or is closed: finish and send pending changes once, then stop every timer. */
   appBackground(): Promise<void> {
     this.foreground = false;
@@ -124,7 +141,7 @@ export class SyncScheduler {
   localChange(): void {
     this.pending++;
     this.update({});
-    if (!this.foreground || !this.online || this.status.state === 'blocked') return;
+    if (!this.foreground || !this.online || this.suspended || this.status.state === 'blocked') return;
     if (this.debounce !== null) this.t.clearTimeout(this.debounce);
     this.debounce = this.t.setTimeout(() => {
       this.debounce = null;
@@ -180,7 +197,7 @@ export class SyncScheduler {
   }
 
   private schedule(ms: number, reason: SyncReason): void {
-    if (!this.foreground) return; // nothing after closing
+    if (!this.foreground || this.suspended || this.stopped) return; // nothing while fenced or closed
     if (this.timer !== null) this.t.clearTimeout(this.timer);
     this.timer = this.t.setTimeout(() => {
       this.timer = null;
@@ -189,7 +206,7 @@ export class SyncScheduler {
   }
 
   private trigger(reason: SyncReason, manual = false): Promise<void> {
-    if (this.stopped) return Promise.resolve();
+    if (this.stopped || this.suspended) return Promise.resolve();
     if (this.status.state === 'wiped') return Promise.resolve();
     if (!this.online) {
       this.update({});

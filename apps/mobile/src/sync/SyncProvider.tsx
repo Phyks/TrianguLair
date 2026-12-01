@@ -46,6 +46,8 @@ export interface SyncApi {
   snapshot: ControllerSnapshot | null;
   /** Pull to refresh / "Sync now". */
   refresh(): Promise<void>;
+  /** Stops sync work until an update attempt is abandoned or this page reloads. */
+  prepareForUpdate(): Promise<() => void>;
   /** After reconnecting the storage. */
   resume(): Promise<void>;
   whatsNew(): WhatsNewEntry[];
@@ -165,9 +167,8 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       },
     });
     ctl.current = c;
-    const unregisterDrain = registerBrowserWriterDrain(async () => {
+    const unregisterDrain = registerBrowserWriterDrain('quiesce', async () => {
       await c.stop();
-      await dataRef.current?.flush();
     });
     registerStorageMoveHooks(c);
     registerBlockedSource(() => c.blocked());
@@ -224,6 +225,12 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     () => ({
       snapshot,
       refresh,
+      prepareForUpdate: async () => {
+        const c = ctl.current;
+        if (!c) return () => {};
+        await c.suspend();
+        return () => { void c.resumeAfterSuspend().catch((e: unknown) => console.warn('Could not resume sync after an abandoned update', e)); };
+      },
       resume: async () => ctl.current?.resume(),
       whatsNew: () => ctl.current?.whatsNew.entries() ?? [],
       lastVisit: () => ctl.current?.whatsNew.lastVisit() ?? 0,

@@ -367,6 +367,25 @@ describe('scheduler', () => {
     expect(runs).toEqual(['launch']);
   });
 
+  it('suspends sync through a durable update boundary and resumes only when abandoned', async () => {
+    let finish!: (report: SyncReport) => void;
+    const active = new Promise<SyncReport>((resolve) => { finish = resolve; });
+    const runs: string[] = [];
+    const s = new SyncScheduler({ run: async (reason) => { runs.push(reason); return active; } });
+    void s.appForeground('launch');
+    await Promise.resolve();
+    const suspended = s.suspend();
+    s.localChange();
+    await s.appForeground('foreground');
+    expect(runs).toEqual(['launch']);
+    finish(ok());
+    await suspended;
+    expect(runs).toEqual(['launch']);
+    await s.resumeAfterSuspend();
+    expect(runs).toEqual(['launch', 'foreground']);
+    s.stop();
+  });
+
   it('offline: changes wait, a pass runs when the network is back', async () => {
     const ft = fakeTimers();
     const runs: string[] = [];
