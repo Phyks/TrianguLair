@@ -319,7 +319,7 @@ describe('Yjs document', () => {
     const list = s.createList({ name: 'Pick', kind: 'manual', items: ['local:manual01'] });
     const dup = s.repo.findDuplicateSuggestions({ id: 'local:manual01', name: 'Boulangerie Paul', lat: 48.85, lon: 2.35 });
     expect(dup.map((d) => d.id)).toEqual(['osm:node/9']);
-    s.relinkSave('local:manual01', osmPoint(9, 'Paul', 48.85005, 2.35));
+    s.relinkSave('local:manual01', osmPoint(9, 'Paul', 48.85005, 2.35), { allowMerge: true });
     const save = s.repo.getSave(s.saveId('osm:node/9'))!;
     expect(save.tagIds).toEqual([t]);
     expect(save.comment).toBe('Croissants');
@@ -609,7 +609,7 @@ describe('persistence', () => {
     a.addSaveTag(P1, tag);
     a.updateTag(tag, { name: 'Pizzas', color: '#f00' });
     a.setListFilter(list, { statuses: ['tried'] });
-    a.relinkSave('local:manual01', osmPoint(2, 'Spot', 48.85, 2.35));
+    a.relinkSave('local:manual01', osmPoint(2, 'Spot', 48.85, 2.35), { allowMerge: true });
     // …another device saved the same place offline (folded on merge)…
     const c = openStore({ actor: hexActor(3), newId: seqIds('c-') });
     c.putSave({ place: osmPoint(1, 'Napoli', 48.85, 2.35), comment: 'from c' });

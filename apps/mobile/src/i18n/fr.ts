@@ -124,6 +124,10 @@ export const fr: Messages = {
   'save.sharing': 'Partage',
 
   'card.title': 'Lieu',
+  'card.linkUnavailableTitle': 'Lieu non relié',
+  'card.linkUnavailableMessage': 'Ce lieu ou sa destination a changé ou est déjà enregistré. Actualisez puis réessayez.',
+  'card.undoUnavailableTitle': 'Annulation impossible',
+  'card.undoUnavailableMessage': 'Le lieu a changé depuis la liaison. L’annulation a été abandonnée pour protéger vos modifications.',
   'card.notFound': 'Ce lieu n’est plus sur cet appareil.',
   'card.myComment': 'Mon commentaire',
   'card.inMyPlaces': 'Dans mes lieux',

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Image, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { parseOsmPlaceId, type SavePatch } from '@triangulair/data';
 import type { Photo } from '@triangulair/osm';
 
@@ -58,7 +58,7 @@ export function PlaceCard({ placeId, onClose, onDeleted }: Props) {
   const c = useUiColors();
   const tr = useI18n();
   const { t } = tr;
-  const { repo, mutate, version } = useData();
+  const { repo, store, mutate, version } = useData();
   const { tags } = useTags();
   const lookup = useFactsLookup();
   const router = useRouter();
@@ -189,32 +189,44 @@ export function PlaceCard({ placeId, onClose, onDeleted }: Props) {
     if (!target.ref) return;
     const ref = target.ref;
     const from = place;
-    const to = mutate((s) => {
-      const id = s.relinkSave(from.id, {
-        osm: ref,
-        name: target.name,
-        category: target.osmCategory ?? from.category,
-        geometry: { type: 'Point', coordinates: [target.lon, target.lat] },
-      });
-      if (target.tags) {
-        s.repo.updatePlaceOsmData(id, {
-          osmTags: target.tags,
-          openingHours: target.tags.opening_hours ?? null,
-          address: target.address,
-          website: target.tags.website ?? target.tags['contact:website'] ?? null,
-          phone: target.tags.phone ?? target.tags['contact:phone'] ?? null,
-          osmSyncedAt: Date.now(),
+    try {
+      const to = mutate((s) => {
+        const id = s.relinkSave(from.id, {
+          osm: ref,
+          name: target.name,
+          category: target.osmCategory ?? from.category,
+          geometry: { type: 'Point', coordinates: [target.lon, target.lat] },
         });
-      }
-      return id;
-    });
-    setLinked({ from, to, name: target.name });
-    showPlace(to);
+        if (target.tags) {
+          s.repo.updatePlaceOsmData(id, {
+            osmTags: target.tags,
+            openingHours: target.tags.opening_hours ?? null,
+            address: target.address,
+            website: target.tags.website ?? target.tags['contact:website'] ?? null,
+            phone: target.tags.phone ?? target.tags['contact:phone'] ?? null,
+            osmSyncedAt: Date.now(),
+          });
+        }
+        return id;
+      });
+      const after = store.snapshot();
+      setLinked({ from, to, name: target.name, after });
+      showPlace(to);
+    } catch {
+      Alert.alert(t('card.linkUnavailableTitle'), t('card.linkUnavailableMessage'));
+    }
   };
   const undoLink = () => {
     if (!linked) return;
     const { from, to } = linked;
-    mutate((s) => s.relinkSave(to, from));
+    try {
+      if (!store.isAt(linked.after)) throw new Error('document changed');
+      mutate((s) => s.relinkSave(to, from));
+    } catch {
+      setLinked(null);
+      Alert.alert(t('card.undoUnavailableTitle'), t('card.undoUnavailableMessage'));
+      return;
+    }
     setLinked(null);
     showPlace(from.id);
   };

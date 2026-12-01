@@ -375,8 +375,8 @@ export class DataStore {
   setMediaUpload(placeId: string, mediaId: string, upload: MediaUpload | null): void {
     this.change((tx) => tx.setMediaUpload(placeId, mediaId, upload));
   }
-  relinkSave(fromPlaceId: string, to: PlaceSnapshotInput | PlaceSnapshot): string {
-    return this.change((tx) => tx.relinkSave(fromPlaceId, to));
+  relinkSave(fromPlaceId: string, to: PlaceSnapshotInput | PlaceSnapshot, options: { allowMerge?: boolean } = {}): string {
+    return this.change((tx) => tx.relinkSave(fromPlaceId, to, options));
   }
   createTag(input: TagInput): string {
     return this.change((tx) => tx.createTag(input));
