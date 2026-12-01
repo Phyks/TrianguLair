@@ -19,7 +19,7 @@
  */
 import type { SecretKey, SecretStore } from './secretStore.types';
 import { currentBrowserWriterGeneration } from '../data/browserWriterDrain';
-import { trackBrowserWriterOperation } from '../data/browserWriteFence';
+import { trackBrowserWriterOperation, type BrowserWriterPermit } from '../data/browserWriteFence';
 
 const DB_NAME = 'triangulair-secrets';
 const STORE = 'secrets';
@@ -135,14 +135,14 @@ export async function openSecretStore(): Promise<SecretStore> {
         if (typeof v !== 'string') throw new Error('The saved browser identity entry has an unsupported type; it was preserved');
         return v;
       },
-      set: (k, v) => trackBrowserWriterOperation(async () => {
+      set: (k, v, permit?: BrowserWriterPermit) => trackBrowserWriterOperation(async () => {
         ensureOpen();
         await request(db, 'readwrite', (s) => s.put(v, k));
-      }, { kind: 'write', allowInFlightWrite: true, generation }),
-      remove: (k) => trackBrowserWriterOperation(async () => {
+      }, { permit, generation }),
+      remove: (k, permit?: BrowserWriterPermit) => trackBrowserWriterOperation(async () => {
         ensureOpen();
         await request(db, 'readwrite', (s) => s.delete(k));
-      }, { kind: 'write', allowInFlightWrite: true, generation }),
+      }, { permit, generation }),
       dispose,
     };
   }
@@ -165,20 +165,20 @@ export async function openSecretStore(): Promise<SecretStore> {
       const plain = await subtle.decrypt({ name: 'AES-GCM', iv: sealed.iv, additionalData: enc.encode(k) }, key, sealed.ct);
       return dec.decode(plain);
     },
-    async set(k, value) {
+    async set(k, value, permit?: BrowserWriterPermit) {
       return trackBrowserWriterOperation(async () => {
         ensureOpen();
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const ct = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(k) }, key, enc.encode(value));
         ensureOpen();
         await request(db, 'readwrite', (s) => s.put({ iv, ct } satisfies Sealed, k));
-      }, { kind: 'write', allowInFlightWrite: true, generation });
+      }, { permit, generation });
     },
-    async remove(k) {
+    async remove(k, permit?: BrowserWriterPermit) {
       return trackBrowserWriterOperation(async () => {
         ensureOpen();
         await request(db, 'readwrite', (s) => s.delete(k));
-      }, { kind: 'write', allowInFlightWrite: true, generation });
+      }, { permit, generation });
     },
     dispose,
   };

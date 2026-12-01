@@ -21,7 +21,7 @@ import { encodeRecoveryCopy, parseRecoveryCopy, sealRecoveryCopy } from './recov
 import { openSecretStore, type SecretStore } from './secretStore';
 import { registerBrowserWriterDrain } from '../data/browserWriterDrain';
 import { currentBrowserWriterGeneration } from '../data/browserWriterDrain';
-import { closeBrowserWriterOperations, fenceBrowserWrites, trackBrowserWriterOperation } from '../data/browserWriteFence';
+import { closeBrowserWriterOperations, fenceBrowserWrites, trackBrowserWriterOperation, withBrowserWriterPermit, type BrowserWriterPermit } from '../data/browserWriteFence';
 
 export interface Profile {
   name: string;
@@ -117,10 +117,10 @@ function autostartName(): string | null {
 }
 
 /** Stores a phrase copy of `sharing` unless the stored one is already for this certificate. */
-async function keepRecoveryCopy(store: SecretStore, sharing: SharingKey, id: Identity): Promise<void> {
+async function keepRecoveryCopy(store: SecretStore, sharing: SharingKey, id: Identity, permit?: BrowserWriterPermit): Promise<void> {
   const cur = parseRecoveryCopy(await store.get('recovery-copy'));
   if (cur && cur.rotation === sharing.cert.rotation && cur.key === sharing.cert.key) return;
-  await store.set('recovery-copy', sealRecoveryCopy(sharing, id).store);
+  await store.set('recovery-copy', sealRecoveryCopy(sharing, id).store, permit);
 }
 
 /**
@@ -128,29 +128,29 @@ async function keepRecoveryCopy(store: SecretStore, sharing: SharingKey, id: Ide
  * in `pending-move` from before anything changed, and the identity record is written last; a
  * launch that finds `pending-move` with the old record finishes it.
  */
-async function writeMovedIdentity(store: SecretStore, p: PendingMove): Promise<void> {
+async function writeMovedIdentity(store: SecretStore, p: PendingMove, permit?: BrowserWriterPermit): Promise<void> {
   const prev = parseSyncKeys(await store.get('sync-keys'));
   const known = prev.previousSharingKeys.some((k) => toB64Url(k.publicKey) === toB64Url(p.previousSharing.publicKey));
-  await store.set('sync-keys', serializeSyncKeys({ previousSharingKeys: known ? prev.previousSharingKeys : [p.previousSharing, ...prev.previousSharingKeys], previousVaultKeys: [] }));
-  await store.set('device-keys', p.secrets.deviceKeys);
-  await store.set('sharing-key', p.secrets.sharingKey);
-  await store.set('primary-identity', p.secrets.primaryIdentity);
-  await store.set('recovery-copy', encodeRecoveryCopy(p.vaultCopy, p.cert));
-  await store.set('pending-phrase', p.phrase);
+  await store.set('sync-keys', serializeSyncKeys({ previousSharingKeys: known ? prev.previousSharingKeys : [p.previousSharing, ...prev.previousSharingKeys], previousVaultKeys: [] }), permit);
+  await store.set('device-keys', p.secrets.deviceKeys, permit);
+  await store.set('sharing-key', p.secrets.sharingKey, permit);
+  await store.set('primary-identity', p.secrets.primaryIdentity, permit);
+  await store.set('recovery-copy', encodeRecoveryCopy(p.vaultCopy, p.cert), permit);
+  await store.set('pending-phrase', p.phrase, permit);
   // The local database moves to the new owner id when it is opened again (DataProvider).
   setSetting(MOVED_FROM_KEY, JSON.stringify([...new Set([...movedFrom(), p.from])]));
-  await store.set('identity', JSON.stringify(p.record));
-  await store.remove('pending-move');
+  await store.set('identity', JSON.stringify(p.record), permit);
+  await store.remove('pending-move', permit);
 }
 
-async function persist(store: SecretStore, created: CreatedIdentity): Promise<void> {
-  await store.set('device-keys', created.secrets.deviceKeys);
-  await store.set('sharing-key', created.secrets.sharingKey);
-  await store.set('recovery-copy', encodeRecoveryCopy(created.vaultCopy, checkStoredIdentity(created.record, created.secrets).sharing.cert));
-  if (created.secrets.primaryIdentity) await store.set('primary-identity', created.secrets.primaryIdentity);
-  await store.set('pending-phrase', created.phrase);
+async function persist(store: SecretStore, created: CreatedIdentity, permit?: BrowserWriterPermit): Promise<void> {
+  await store.set('device-keys', created.secrets.deviceKeys, permit);
+  await store.set('sharing-key', created.secrets.sharingKey, permit);
+  await store.set('recovery-copy', encodeRecoveryCopy(created.vaultCopy, checkStoredIdentity(created.record, created.secrets).sharing.cert), permit);
+  if (created.secrets.primaryIdentity) await store.set('primary-identity', created.secrets.primaryIdentity, permit);
+  await store.set('pending-phrase', created.phrase, permit);
   // Written last: an interrupted first launch leaves no half identity behind.
-  await store.set('identity', JSON.stringify(created.record));
+  await store.set('identity', JSON.stringify(created.record), permit);
 }
 
 export function IdentityProvider({ children }: { children: ReactNode }) {
@@ -177,25 +177,25 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
       const release = await fenceBrowserWrites();
       try { await closeSecrets(); } finally { release(); }
     });
-    (async () => {
+    void withBrowserWriterPermit(async (permit) => {
       const store = await openingStore;
-      if (cancelled) { await store.dispose?.(); return; }
+      if (cancelled) return;
       await ready();
-      if (cancelled) { await store.dispose?.(); return; }
+      if (cancelled) return;
       let record = parseIdentityRecord(await store.get('identity'));
-      if (cancelled) { await store.dispose?.(); return; }
+      if (cancelled) return;
       // An identity move interrupted after it began (F-08): finish it.
       const pendingMove = decodePendingMove(await store.get('pending-move'));
-      if (cancelled) { await store.dispose?.(); return; }
+      if (cancelled) return;
       if (pendingMove && record?.owner === pendingMove.from) {
-        await writeMovedIdentity(store, pendingMove);
+        await writeMovedIdentity(store, pendingMove, permit);
         record = pendingMove.record;
-      } else if (pendingMove) await store.remove('pending-move');
+      } else if (pendingMove) await store.remove('pending-move', permit);
       if (!record) {
         const auto = autostartName();
         if (auto !== null) {
           const created = createIdentity({ primary: true });
-          await persist(store, created);
+          await persist(store, created, permit);
           setSetting(PROFILE_KEY, JSON.stringify({ name: auto, avatar: null }));
           setSetting(ONBOARDING_KEY, 'done');
           setSetting('hint-add', 'seen');
@@ -206,7 +206,7 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
           record = created.record;
         }
       }
-      if (cancelled) { store.dispose?.(); return; }
+      if (cancelled) return;
       secretsRef.current = store;
       setSecrets(store);
       if (!record) {
@@ -236,7 +236,7 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
         kitPending: pending !== null,
         onboarding: readOnboarding(),
       });
-    })().catch((error: unknown) => {
+    }, generation).catch((error: unknown) => {
       console.error('Could not load the identity', error);
       if (!cancelled) setState({ kind: 'error', error });
     });
@@ -269,11 +269,11 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const create = useCallback(
-    async (profile: Profile) => {
+    async (profile: Profile, permit?: BrowserWriterPermit) => {
       if (!secrets) throw new Error('identity: secret store not open');
       if (!prepared.current) void prepare().catch(() => {});
       const created = await prepared.current!;
-      await persist(secrets, created);
+      await persist(secrets, created, permit);
       prepared.current = null;
       setSetting(PROFILE_KEY, JSON.stringify(profile));
       setSetting(ONBOARDING_KEY, 'lock');
@@ -283,11 +283,11 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
   );
 
   const updateRecord = useCallback(
-    async (patch: Partial<IdentityRecord>, extra: Partial<Extract<IdentityState, { kind: 'ready' }>> = {}) => {
+    async (patch: Partial<IdentityRecord>, extra: Partial<Extract<IdentityState, { kind: 'ready' }>> = {}, permit?: BrowserWriterPermit) => {
       const s = stateRef.current;
       if (!secrets || s.kind !== 'ready') return;
       const next: IdentityRecord = { ...s.record, ...patch };
-      await secrets.set('identity', JSON.stringify(next));
+      await secrets.set('identity', JSON.stringify(next), permit);
       setState((cur) => (cur.kind === 'ready' ? { ...cur, ...extra, record: next } : cur));
     },
     [secrets],
@@ -312,23 +312,23 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
       async readPendingPhrase() {
         return secrets ? secrets.get('pending-phrase') : null;
       },
-      async confirmKit() {
+      async confirmKit(permit?: BrowserWriterPermit) {
         if (!secrets) return;
-        await secrets.remove('pending-phrase');
-        await updateRecord({ kitSavedAt: Date.now() }, { kitPending: false });
+        await secrets.remove('pending-phrase', permit);
+        await updateRecord({ kitSavedAt: Date.now() }, { kitPending: false }, permit);
       },
-      async setPrimary(on, typedPhrase) {
+      async setPrimary(on, typedPhrase, permit?: BrowserWriterPermit) {
         if (!secrets || state.kind !== 'ready') return;
         if (!on) {
-          await secrets.remove('primary-identity');
-          await updateRecord({ primary: false });
+          await secrets.remove('primary-identity', permit);
+          await updateRecord({ primary: false }, {}, permit);
           return;
         }
         const phrase = typedPhrase ?? (await secrets.get('pending-phrase'));
         if (!phrase) throw new Error('phrase-needed');
         await ready();
-        await secrets.set('primary-identity', primaryFromPhrase(phrase, state.record.owner));
-        await updateRecord({ primary: true });
+        await secrets.set('primary-identity', primaryFromPhrase(phrase, state.record.owner), permit);
+        await updateRecord({ primary: true }, {}, permit);
       },
       async currentSharingCert(): Promise<SharingCert> {
         if (!secrets || state.kind !== 'ready') throw new Error('identity not ready');
@@ -337,7 +337,7 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
         await ready();
         return openSharingKey(fromB64Url(sharingKey, 'sharingKey'), parseDeviceKeys(deviceKeys), { expectedOwner: state.record.owner }).cert;
       },
-      async rotateSharingCert(change: CertChange, master: MasterKeySource): Promise<RotationResult> {
+      async rotateSharingCert(change: CertChange, master: MasterKeySource, permit?: BrowserWriterPermit): Promise<RotationResult> {
         if (!secrets || state.kind !== 'ready') throw new Error('identity not ready');
         const [deviceKeys, sharingKey, primaryIdentity] = await Promise.all([secrets.get('device-keys'), secrets.get('sharing-key'), secrets.get('primary-identity')]);
         if (!deviceKeys || !sharingKey) throw new Error('identity: device keys are missing');
@@ -352,10 +352,10 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
           await secrets.set('sync-keys', serializeSyncKeys({
             previousSharingKeys: [old.keyPair, ...prev.previousSharingKeys],
             previousVaultKeys: [{ key: old.vaultDataKey, rotation: old.cert.rotation, revoked: [...old.cert.revoked_devices] }, ...prev.previousVaultKeys],
-          }));
+          }), permit);
         }
-        await secrets.set('sharing-key', result.sealedForThisDevice);
-        await secrets.set('recovery-copy', encodeRecoveryCopy(result.vaultCopy, result.cert));
+        await secrets.set('sharing-key', result.sealedForThisDevice, permit);
+        await secrets.set('recovery-copy', encodeRecoveryCopy(result.vaultCopy, result.cert), permit);
         return result;
       },
       async currentSharingKey(): Promise<SharingKey> {
@@ -365,7 +365,7 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
         await ready();
         return openSharingKey(fromB64Url(sharingKey, 'sharingKey'), parseDeviceKeys(deviceKeys), { expectedOwner: state.record.owner });
       },
-      async certifyDevice(pub, master): Promise<DeviceCert> {
+      async certifyDevice(pub, master, permit?: BrowserWriterPermit): Promise<DeviceCert> {
         if (!secrets || state.kind !== 'ready') throw new Error('identity not ready');
         const [deviceKeys, sharingKey, primaryIdentity] = await Promise.all([secrets.get('device-keys'), secrets.get('sharing-key'), secrets.get('primary-identity')]);
         if (!deviceKeys || !sharingKey) throw new Error('identity: device keys are missing');
@@ -374,35 +374,35 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
         try {
           const cert = issueDeviceCert(id, pub);
           // The master key is at hand: refresh the phrase copy of my key if needed (devices review F-05).
-          await keepRecoveryCopy(secrets, openSharingKey(fromB64Url(sharingKey, 'sharingKey'), parseDeviceKeys(deviceKeys), { expectedOwner: state.record.owner }), id);
+          await keepRecoveryCopy(secrets, openSharingKey(fromB64Url(sharingKey, 'sharingKey'), parseDeviceKeys(deviceKeys), { expectedOwner: state.record.owner }), id, permit);
           return cert;
         } finally {
           id.master.secretKey.fill(0);
           id.vaultKey.fill(0);
         }
       },
-      async writeRecoveryCopy(master): Promise<void> {
+      async writeRecoveryCopy(master, permit?: BrowserWriterPermit): Promise<void> {
         if (!secrets || state.kind !== 'ready') throw new Error('identity not ready');
         const [deviceKeys, sharingKey, primaryIdentity] = await Promise.all([secrets.get('device-keys'), secrets.get('sharing-key'), secrets.get('primary-identity')]);
         if (!deviceKeys || !sharingKey) throw new Error('identity: device keys are missing');
         await ready();
         const id = masterIdentity(state.record, { deviceKeys, sharingKey, primaryIdentity }, master);
         try {
-          await secrets.set('recovery-copy', sealRecoveryCopy(openSharingKey(fromB64Url(sharingKey, 'sharingKey'), parseDeviceKeys(deviceKeys), { expectedOwner: state.record.owner }), id).store);
+          await secrets.set('recovery-copy', sealRecoveryCopy(openSharingKey(fromB64Url(sharingKey, 'sharingKey'), parseDeviceKeys(deviceKeys), { expectedOwner: state.record.owner }), id).store, permit);
         } finally {
           id.master.secretKey.fill(0);
           id.vaultKey.fill(0);
         }
       },
-      async adoptJoined(joined, opts) {
+      async adoptJoined(joined, opts, permit?: BrowserWriterPermit) {
         if (!secrets) throw new Error('identity: secret store not open');
         const now = Date.now();
         const { record, secrets: s } = joinedIdentity(joined, now);
-        await secrets.set('device-keys', s.deviceKeys);
-        await secrets.set('sharing-key', s.sharingKey);
-        if (s.primaryIdentity) await secrets.set('primary-identity', s.primaryIdentity);
-        if (joined.vaultCopy) await secrets.set('recovery-copy', encodeRecoveryCopy(joined.vaultCopy, joined.sharing.cert));
-        await secrets.set('storage', serializeStorageState({ ...LOCAL_ONLY, current: joined.storage, connectedAt: joined.storage ? now : null }));
+        await secrets.set('device-keys', s.deviceKeys, permit);
+        await secrets.set('sharing-key', s.sharingKey, permit);
+        if (s.primaryIdentity) await secrets.set('primary-identity', s.primaryIdentity, permit);
+        if (joined.vaultCopy) await secrets.set('recovery-copy', encodeRecoveryCopy(joined.vaultCopy, joined.sharing.cert), permit);
+        await secrets.set('storage', serializeStorageState({ ...LOCAL_ONLY, current: joined.storage, connectedAt: joined.storage ? now : null }), permit);
         const profile: Profile = { name: opts.profileName, avatar: null };
         setSetting(PROFILE_KEY, JSON.stringify(profile));
         setSetting(ONBOARDING_KEY, 'done');
@@ -412,7 +412,7 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
         setSetting('hint-add', 'seen');
         setSetting('protect-snoozed', String(now));
         // Written last: an interrupted join leaves no half identity behind.
-        await secrets.set('identity', JSON.stringify(record));
+        await secrets.set('identity', JSON.stringify(record), permit);
         setState({ kind: 'ready', record, profile, secretStore: secrets.kind, kitPending: false, onboarding: 'done' });
       },
       async prepareMove(phrase) {
@@ -424,14 +424,14 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
         const current = openSharingKey(fromB64Url(sharingKey, 'sharingKey'), device, { expectedOwner: state.record.owner });
         return moveIdentity(phrase, state.record, device, current, Date.now());
       },
-      async beginMove(moved) {
+      async beginMove(moved, permit?: BrowserWriterPermit) {
         if (!secrets || state.kind !== 'ready') throw new Error('identity not ready');
-        await secrets.set('pending-move', encodePendingMove(moved, state.record.owner));
+        await secrets.set('pending-move', encodePendingMove(moved, state.record.owner), permit);
       },
-      async adoptMovedIdentity(moved) {
+      async adoptMovedIdentity(moved, permit?: BrowserWriterPermit) {
         if (!secrets || state.kind !== 'ready') throw new Error('identity not ready');
         const p = decodePendingMove(encodePendingMove(moved, state.record.owner))!;
-        await writeMovedIdentity(secrets, p);
+        await writeMovedIdentity(secrets, p, permit);
         setState((cur) => (cur.kind === 'ready' ? { ...cur, record: moved.record, kitPending: true } : cur));
       },
       async checkPhrase(phrase: string): Promise<boolean> {
@@ -445,12 +445,12 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
         }
       },
       };
-      return new Proxy(raw, {
+      return new Proxy(raw as IdentityApi, {
         get(target, property, receiver) {
           const value: unknown = Reflect.get(target, property, receiver);
           if (typeof value !== 'function') return value;
           return (...args: unknown[]) =>
-            trackBrowserWriterOperation(() => Reflect.apply(value, target, args), { generation });
+            withBrowserWriterPermit((permit) => Reflect.apply(value, target, [...args, permit]), generation);
         },
       });
     },

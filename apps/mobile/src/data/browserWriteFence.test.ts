@@ -1,7 +1,7 @@
 import initSqlJs from 'sql.js';
 import { describe, expect, it } from 'vitest';
 
-import { assertBrowserWritesAllowed, closeBrowserWriterOperations, fenceBrowserWrites, trackBrowserWriterOperation } from './browserWriteFence';
+import { assertBrowserWritesAllowed, closeBrowserWriterOperations, fenceBrowserWrites, trackBrowserWriterOperation, withBrowserWriterPermit } from './browserWriteFence';
 import { beginBrowserWriterGeneration, drainBrowserWriters } from './browserWriterDrain';
 import { SqlJsDriver } from './sqljsDriver';
 
@@ -13,14 +13,10 @@ describe('browser write fence', () => {
     let finish!: () => void;
     const delayed = new Promise<void>((resolve) => { finish = resolve; });
     const completed: string[] = [];
-    const active = trackBrowserWriterOperation(async () => {
+    const active = withBrowserWriterPermit(async (permit) => {
       await delayed;
-      await trackBrowserWriterOperation(() => { completed.push('persisted'); }, {
-        kind: 'write',
-        allowInFlightWrite: true,
-        generation: first,
-      });
-    }, { generation: first });
+      await trackBrowserWriterOperation(() => { completed.push('persisted'); }, { permit, generation: first });
+    }, first);
 
     let releaseA!: () => void;
     let releaseB!: () => void;
@@ -32,7 +28,7 @@ describe('browser write fence', () => {
     expect(completed).toEqual([]);
     expect(readyA).toBe(false);
     expect(readyB).toBe(false);
-    expect(() => trackBrowserWriterOperation(() => completed.push('late'), { generation: first })).toThrow(/paused/);
+    expect(() => trackBrowserWriterOperation(() => completed.push('unrelated secret write'), { generation: first })).toThrow(/paused/);
 
     finish();
     await active;
@@ -54,12 +50,10 @@ describe('browser write fence', () => {
 
     let finishClose!: () => void;
     const delayedClose = new Promise<void>((resolve) => { finishClose = resolve; });
-    const closingOperation = trackBrowserWriterOperation(async () => {
+    const closingOperation = withBrowserWriterPermit(async (permit) => {
       await delayedClose;
-      await trackBrowserWriterOperation(() => { completed.push('closed-generation nested write'); }, {
-        kind: 'write', allowInFlightWrite: true, generation: second,
-      });
-    }, { generation: second });
+      await trackBrowserWriterOperation(() => { completed.push('closed-generation nested write'); }, { permit, generation: second });
+    }, second);
     let releaseTemporary!: () => void;
     const temporary = fenceBrowserWrites().then((release) => { releaseTemporary = release; });
     const permanentClose = closeBrowserWriterOperations();

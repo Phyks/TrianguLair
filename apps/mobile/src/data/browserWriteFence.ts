@@ -5,7 +5,10 @@ import {
   type BrowserWriterGeneration,
 } from './browserWriterDrain';
 
-type OperationKind = 'operation' | 'write';
+export interface BrowserWriterPermit {
+  readonly token: symbol;
+}
+const permits = new WeakMap<BrowserWriterPermit, { state: BrowserWriteFenceState; active: boolean }>();
 
 function stateFor(generation?: BrowserWriterGeneration | null): BrowserWriteFenceState {
   const owner = generation === undefined ? currentBrowserWriterGeneration() : generation;
@@ -31,39 +34,65 @@ function paused(state: BrowserWriteFenceState): boolean {
 /** Covers async identity operations for their full lifetime. */
 export function trackBrowserWriterOperation<T>(
   operation: () => T,
-  opts: { kind?: OperationKind; allowInFlightWrite?: boolean; generation?: BrowserWriterGeneration | null } = {},
+  opts: { permit?: BrowserWriterPermit; generation?: BrowserWriterGeneration | null } = {},
 ): T {
   const state = stateFor(opts.generation);
-  const kind = opts.kind ?? 'operation';
-  const authorizedNestedWrite =
-    kind === 'write' && opts.allowInFlightWrite && !state.closed && state.activeOperations > state.activeWrites;
-  if (paused(state) && !authorizedNestedWrite) {
+  const permit = opts.permit ? permits.get(opts.permit) : undefined;
+  const authorizedWrite = permit?.active && permit.state === state && !state.closed;
+  if (paused(state) && !authorizedWrite) {
     throw new Error('Browser writes are paused while a lifecycle transition is prepared');
   }
 
   state.activeOperations++;
-  if (kind === 'write') state.activeWrites++;
   let result: T;
   try {
     result = operation();
   } catch (error) {
-    finished(state, kind);
+    finished(state);
     throw error;
   }
   if (result && typeof (result as { then?: unknown }).then === 'function') {
-    return Promise.resolve(result).finally(() => finished(state, kind)) as T;
+    return Promise.resolve(result).finally(() => finished(state)) as T;
   }
-  finished(state, kind);
+  finished(state);
   return result;
 }
 
-function finished(state: BrowserWriteFenceState, kind: OperationKind): void {
+function finished(state: BrowserWriteFenceState): void {
   state.activeOperations--;
-  if (kind === 'write') state.activeWrites--;
   if (state.activeOperations === 0) {
     for (const resolve of state.idleWaiters) resolve();
     state.idleWaiters.clear();
   }
+}
+
+/** Grants a capability to exactly one admitted multi-step identity operation. */
+export function withBrowserWriterPermit<T>(
+  operation: (permit: BrowserWriterPermit) => T,
+  generation?: BrowserWriterGeneration | null,
+): T {
+  const state = stateFor(generation);
+  if (paused(state)) throw new Error('Browser writes are paused while a lifecycle transition is prepared');
+  const permit: BrowserWriterPermit = Object.freeze({ token: Symbol('identity-write-permit') });
+  permits.set(permit, { state, active: true });
+  state.activeOperations++;
+  let result: T;
+  try {
+    result = operation(permit);
+  } catch (error) {
+    permits.get(permit)!.active = false;
+    finished(state);
+    throw error;
+  }
+  if (result && typeof (result as { then?: unknown }).then === 'function') {
+    return Promise.resolve(result).finally(() => {
+      permits.get(permit)!.active = false;
+      finished(state);
+    }) as T;
+  }
+  permits.get(permit)!.active = false;
+  finished(state);
+  return result;
 }
 
 export function assertBrowserWritesAllowed(generation?: BrowserWriterGeneration | null): void {
