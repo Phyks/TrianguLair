@@ -22,6 +22,7 @@ import { openSecretStore, type SecretStore } from './secretStore';
 import { registerBrowserWriterDrain } from '../data/browserWriterDrain';
 import { currentBrowserWriterGeneration } from '../data/browserWriterDrain';
 import { closeBrowserWriterOperations, fenceBrowserWrites, trackBrowserWriterOperation, withBrowserWriterPermit, type BrowserWriterPermit } from '../data/browserWriteFence';
+import { withPrimaryWriterPermit } from './primaryWriterPermit';
 
 export interface Profile {
   name: string;
@@ -445,14 +446,38 @@ export function IdentityProvider({ children }: { children: ReactNode }) {
         }
       },
       };
-      return new Proxy(raw as IdentityApi, {
-        get(target, property, receiver) {
-          const value: unknown = Reflect.get(target, property, receiver);
-          if (typeof value !== 'function') return value;
-          return (...args: unknown[]) =>
-            withBrowserWriterPermit((permit) => Reflect.apply(value, target, [...args, permit]), generation);
-        },
-      });
+      const call = <T,>(method: keyof IdentityApi, args: unknown[] = []): T =>
+        withBrowserWriterPermit((permit) => {
+          const fn = Reflect.get(raw, method) as (...values: unknown[]) => T;
+          return Reflect.apply(fn, raw, [...args, permit]);
+        }, generation);
+      return {
+        state,
+        secrets,
+        prepare: () => call<Promise<void>>('prepare'),
+        create: (profile) => call<Promise<void>>('create', [profile]),
+        updateProfile: (profile) => call<void>('updateProfile', [profile]),
+        setOnboarding: (step) => call<void>('setOnboarding', [step]),
+        readPendingPhrase: () => call<Promise<string | null>>('readPendingPhrase'),
+        confirmKit: () => call<Promise<void>>('confirmKit'),
+        setPrimary: withPrimaryWriterPermit(
+          (on, typedPhrase, permit) => {
+            const fn = Reflect.get(raw, 'setPrimary') as (...values: unknown[]) => Promise<void>;
+            return Reflect.apply(fn, raw, [on, typedPhrase, permit]);
+          },
+          generation,
+        ),
+        currentSharingCert: () => call<Promise<SharingCert>>('currentSharingCert'),
+        rotateSharingCert: (change, master) => call<Promise<RotationResult>>('rotateSharingCert', [change, master]),
+        currentSharingKey: () => call<Promise<SharingKey>>('currentSharingKey'),
+        certifyDevice: (pub, master) => call<Promise<DeviceCert>>('certifyDevice', [pub, master]),
+        writeRecoveryCopy: (master) => call<Promise<void>>('writeRecoveryCopy', [master]),
+        adoptJoined: (joined, opts) => call<Promise<void>>('adoptJoined', [joined, opts]),
+        prepareMove: (phrase) => call<Promise<MovedIdentity>>('prepareMove', [phrase]),
+        beginMove: (moved) => call<Promise<void>>('beginMove', [moved]),
+        adoptMovedIdentity: (moved) => call<Promise<void>>('adoptMovedIdentity', [moved]),
+        checkPhrase: (phrase) => call<Promise<boolean>>('checkPhrase', [phrase]),
+      };
     },
     [state, secrets, prepare, create, updateRecord],
   );
