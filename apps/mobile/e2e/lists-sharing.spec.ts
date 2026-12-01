@@ -20,7 +20,8 @@ import type { Browser, BrowserContext, Page } from '@playwright/test';
 
 import { autostart, expect, jump, preparePage, test } from './helpers';
 
-const DAV = 'http://127.0.0.1:8081';
+const DAV = (process.env['STORAGE_E2E_DAV_URL'] ?? 'http://127.0.0.1:8081').replace(/\/+$/, '');
+const davEndpoint = new URL(DAV);
 const AUTH = 'Basic ' + Buffer.from('alice:s3cret').toString('base64');
 const FRIENDS = 'https://friends.triangulair.test';
 const SHOTS = process.env['SHOTS'] === '1';
@@ -55,7 +56,7 @@ test.beforeAll(async () => {
       res.end();
       return;
     }
-    const up = http.request({ host: '127.0.0.1', port: 8081, path: req.url, method: req.method, headers: { ...req.headers, host: '127.0.0.1:8081' } }, (r) => {
+    const up = http.request({ hostname: davEndpoint.hostname, port: davEndpoint.port, path: req.url, method: req.method, headers: { ...req.headers, host: davEndpoint.host } }, (r) => {
       const location = typeof r.headers.location === 'string' ? r.headers.location.replace(DAV, proxyUrl) : undefined;
       res.writeHead(r.statusCode ?? 502, { ...r.headers, ...cors, ...(location && { location }) });
       r.pipe(res);
@@ -121,7 +122,7 @@ async function withStorage(p: Person, name: string): Promise<void> {
   await expect(page.getByTestId('test-summary')).toContainText('Everything works', { timeout: 30_000 });
   await page.getByTestId('master-go').click();
   await expect(page.getByTestId('storage-connected-banner')).toBeVisible();
-  p.location = `${FRIENDS}/pub/${dir}/`;
+  p.location = (await page.getByTestId('storage-read-address').textContent())!.trim();
   await syncNow(page);
 }
 
@@ -175,7 +176,7 @@ async function makeList(page: Page): Promise<void> {
 }
 
 test('link-only list: followed without being a contact, cut by a new link; public list in GeoJSON and uMap', async ({ browser }) => {
-  test.skip(!proxy, 'Apache WebDAV on 127.0.0.1:8081 is not running (packages/storage/scripts/real-servers.sh)');
+  test.skip(!proxy, `Apache WebDAV at ${DAV} is not running`);
   test.setTimeout(300_000);
   const anna = await context(browser);
   await withStorage(anna, 'Anna');
@@ -186,12 +187,14 @@ test('link-only list: followed without being a contact, cut by a new link; publi
   // Anna's list → Share → Create the link (published before it is shown).
   await a.getByTestId('share-list').click();
   await expect(a.getByTestId('share-list-screen')).toBeVisible();
+  const shareUrl = a.url();
   await expect(a.getByTestId('storage-needed')).toHaveCount(0);
   await a.getByTestId('share-create-link').click();
   await expect(a.getByTestId('share-link-ready')).toBeVisible({ timeout: 60_000 });
   const link = (await a.getByTestId('share-link-link').textContent())!;
   expect(link).toMatch(/^https?:\/\/[^/#]+(?:\/[^#]*)?\/l#[A-Za-z0-9_-]+$/);
-  expect(link.length).toBeLessThan(260);
+  // The certified address now includes the owner namespace.
+  expect(link.length).toBeLessThan(320);
   // The QR code holds the same link.
   await expect(a.getByTestId('share-qr')).toHaveAttribute('data-qr-value', link);
   await shot(a, 'phone-list-share-link.png');
@@ -288,8 +291,7 @@ test('link-only list: followed without being a contact, cut by a new link; publi
   await expect(a.getByTestId('sync-public-verify')).toBeVisible();
   await a.getByTestId('sync-public-verify').click();
   await expect(a.getByTestId('sync-public-action')).toHaveCount(0, { timeout: 60_000 });
-  await a.goto(autostart('/lists'));
-  await a.getByTestId('share-list').click();
+  await a.goto(shareUrl);
   await expect(a.getByTestId('share-public-ready')).toBeVisible({ timeout: 60_000 });
   await expect(a.getByTestId('share-busy')).toHaveCount(0, { timeout: 60_000 });
   await expect(a.getByTestId('share-failed')).toHaveCount(0);
@@ -374,10 +376,13 @@ test('link-only list: followed without being a contact, cut by a new link; publi
   }
 
   // An unfinished withdrawal remains a visible, actionable task after a browser reload.
-  await a.goto(autostart('/lists'));
-  await a.getByTestId('share-list').click();
+  await a.goto(shareUrl);
   await a.getByTestId('share-visibility').getByText('Link only', { exact: true }).click();
-  await syncNow(a);
+  await expect(a.getByTestId('share-busy')).toHaveCount(0, { timeout: 60_000 });
+  await a.goto(autostart('/sync'));
+  await expect(a.getByTestId('sync-public-action')).toBeVisible({ timeout: 30_000 });
+  await a.getByTestId('sync-now').click();
+  await expect(a.getByTestId('sync-now')).toBeEnabled({ timeout: 60_000 });
   await expect(a.getByTestId('sync-public-action')).toBeVisible();
   await a.reload();
   await a.goto(autostart('/sync'));
