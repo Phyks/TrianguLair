@@ -33,7 +33,8 @@ import {
   type VaultRecords,
 } from '@triangulair/crypto';
 import type { DataStore } from '@triangulair/data';
-import { HttpsReadOnlyAdapter, type StorageAdapter } from '@triangulair/storage';
+import type { StorageAdapter } from '@triangulair/storage';
+import { defaultReadAdapter } from '../contacts/verify';
 import {
   ContactBook,
   DEVICES_KEY,
@@ -262,7 +263,7 @@ export class SyncController implements StorageMoveHooks {
   // ------------------------------------------------------------------ engine
 
   private readAdapter(location: string): StorageAdapter {
-    return this.d.readAdapter ? this.d.readAdapter(location) : new HttpsReadOnlyAdapter({ baseUrl: location });
+    return (this.d.readAdapter ?? defaultReadAdapter)(location);
   }
 
   /** `storage`: undefined = the current storage of the settings; null = none. */
