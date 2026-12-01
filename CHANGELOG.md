@@ -32,6 +32,9 @@ All notable changes to TrianguLair are listed here. The format follows
   other lists and report pending origin cleanup truthfully. Backup limits remain a separate decision; import limits
   are distinct from existing sync defaults and any device-capacity claim. This is not blanket approval or a release
   approval.
+### Security
+
+- Added a fail-closed production dependency audit gate with a lockfile component inventory. Mobile router advisories remain unapproved and block release pending compatible SDK-aligned remediation.
 
 ## [0.9.0-beta.17] - 2026-11-30
 
