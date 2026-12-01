@@ -22,8 +22,9 @@ import {
 } from './config';
 import { isScratchPath, runConnectionTest } from './connectionTest';
 import { s3CorsRules, s3PublicReadPolicy, webDavCorsApache } from './fixes';
-import { DestinationPreflightError, MigrationCancelled, MigrationConflict, OwnershipPreflightError, SourceChanged, copyAll, planMigration, verifyCopy, verifyPublished } from './migration';
+import { DestinationCleanupPending, DestinationPreflightError, MigrationCancelled, MigrationConflict, OwnershipPreflightError, SourceChanged, copyAll, planMigration, verifyCopy, verifyPublished } from './migration';
 import { LOCAL_ONLY, afterMove, parseStorageState, recoverPendingMove, serializeStorageState, type StorageState } from './state';
+import { copyAndVerifyMove, verifyMoveBeforeCertification } from './moveFlow';
 
 beforeAll(async () => {
   await ready();
@@ -288,6 +289,23 @@ async function sameContent(a: MemoryAdapter, b: MemoryAdapter): Promise<void> {
 }
 
 describe('migration', () => {
+  it('uses the production orchestration preflight through planning, copy, verification, and certification', async () => {
+    const from = seeded();
+    const to = new MemoryAdapter();
+    let destinationChecks = 0;
+    const preflight = {
+      ownership: ownership(from),
+      destinationPreflight: async () => { destinationChecks++; },
+    };
+    const plan = await planMigration(from, to, preflight);
+    const moved = await copyAndVerifyMove(plan, from, to, preflight);
+    expect(moved.result.ok).toBe(true);
+    const checksBeforeCertification = destinationChecks;
+    await verifyMoveBeforeCertification(moved.plan, from, to, preflight);
+    expect(destinationChecks).toBeGreaterThan(checksBeforeCertification);
+    expect(destinationChecks).toBeGreaterThan(0);
+  });
+
   it('blocks ambiguity without reading unknown nested files, and never copies a destination reservation', async () => {
     const from = seeded();
     from.putUnchecked('unrelated/nested/private.bin', bytes('must stay at source'));
@@ -385,11 +403,11 @@ describe('migration', () => {
     const plan = await planMigration(from, to, migrationOptions(from));
     expect(plan.conflicts).toEqual(['index.json']);
     await expect(copyAll(plan, from, to, migrationOptions(from))).rejects.toBeInstanceOf(MigrationConflict);
-    // Same size, other bytes: found while copying.
+    // Same size, other bytes: body verification catches it while planning.
     const to2 = new MemoryAdapter();
     to2.putUnchecked('packs/b2b256-0.bin', bytes('PACK 0 '));
     const p2 = await planMigration(from, to2, migrationOptions(from));
-    expect(p2.conflicts).toEqual([]);
+    expect(p2.conflicts).toEqual(['packs/b2b256-0.bin']);
     await expect(copyAll(p2, from, to2, migrationOptions(from))).rejects.toBeInstanceOf(MigrationConflict);
     expect(new TextDecoder().decode((await to2.get('packs/b2b256-0.bin'))!.data)).toBe('PACK 0 ');
     expect(await to2.head('index.json')).toBeNull();
@@ -415,6 +433,27 @@ describe('migration', () => {
     await sameContent(from, to);
     expect(new TextDecoder().decode((await to.get('index.json'))!.data)).toBe('{"seq":2}');
     expect((await verifyCopy(res.hashes, from, to, migrationOptions(from))).ok).toBe(true);
+  });
+
+  it('blocks certification and preserves a stale public aggregate after it disappears from a later source revision', async () => {
+    const from = seeded();
+    const to = new MemoryAdapter();
+    const plan = await planMigration(from, to, migrationOptions(from));
+    await expect(copyAll(plan, from, to, {
+      ...migrationOptions(from),
+      concurrency: 1,
+      onProgress: (progress) => {
+        if (progress.done === plan.files.length) {
+          from.store.delete('public/lists.geojson');
+          from.putUnchecked('index.json', bytes('{"seq":2}'));
+        }
+      },
+    })).rejects.toMatchObject({
+      constructor: DestinationCleanupPending,
+      paths: ['public/lists.geojson'],
+    });
+    expect(await to.get('public/lists.geojson')).not.toBeNull();
+    expect(await from.get('public/lists.geojson')).toBeNull();
   });
 
   it('an ETag that changes without new content (weak or coarse ETags settling) is not a change', async () => {

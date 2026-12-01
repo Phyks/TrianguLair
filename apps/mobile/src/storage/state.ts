@@ -27,7 +27,12 @@ export interface StorageState {
    * A move whose certificate may already be issued but not recorded here yet (crash between the
    * two writes): on start, if the sharing certificate certifies `to.readUrl`, the move is finished.
    */
-  pendingMove: { to: StorageConfig; startedAt: number } | null;
+  pendingMove: {
+    to: StorageConfig;
+    startedAt: number;
+    /** Destination reservation was verified before certification; survive a crash after rotation. */
+    destinationReceipt?: { owner: string; location: string; writeScope: string; readScope: string; markerHash: string } | null;
+  } | null;
   /** Durable first-setup intent; retained until the owner reservation is verified. */
   pendingSetup: { to: StorageConfig; owner: string; nonce: string } | null;
   /** Secret-store receipt binding a successful reservation to these exact endpoints. */
@@ -61,7 +66,18 @@ export function parseStorageState(s: string | null): StorageState {
     const pm = o['pendingMove'] as Record<string, unknown> | null | undefined;
     if (pm && typeof pm === 'object') {
       try {
-        pendingMove = { to: parseConfig(pm['to']), startedAt: num(pm['startedAt']) ?? 0 };
+        let destinationReceipt: NonNullable<StorageState['pendingMove']>['destinationReceipt'];
+        const dr = pm['destinationReceipt'] as Record<string, unknown> | null | undefined;
+        if (dr === null) destinationReceipt = null;
+        else if (dr && typeof dr === 'object' &&
+          typeof dr['owner'] === 'string' && typeof dr['location'] === 'string' &&
+          typeof dr['writeScope'] === 'string' && typeof dr['readScope'] === 'string' && typeof dr['markerHash'] === 'string') {
+          destinationReceipt = {
+            owner: dr['owner'], location: dr['location'], writeScope: dr['writeScope'],
+            readScope: dr['readScope'], markerHash: dr['markerHash'],
+          };
+        }
+        pendingMove = { to: parseConfig(pm['to']), startedAt: num(pm['startedAt']) ?? 0, destinationReceipt };
       } catch {
         pendingMove = null;
       }
@@ -127,7 +143,10 @@ export function afterMove(s: StorageState, to: StorageConfig, now: number, keepM
     previous: previous.filter((p) => p.config.readUrl !== to.readUrl),
     pendingMove: null,
     pendingSetup: null,
-    ownerReceipt: completedFirstSetup ? receipt : null,
+    ownerReceipt: receipt && receipt.location === to.readUrl &&
+      receipt.writeScope === scopes.writeScope && receipt.readScope === scopes.readScope
+      ? receipt
+      : completedFirstSetup ? receipt : null,
     republishPending: true,
   };
 }
@@ -135,7 +154,10 @@ export function afterMove(s: StorageState, to: StorageConfig, now: number, keepM
 /** Finishes a move interrupted after the certificate was stored (see `pendingMove`). */
 export function recoverPendingMove(s: StorageState, certifiedLocation: string | undefined, now: number, keepMs: number): StorageState {
   if (!s.pendingMove) return s;
-  if (certifiedLocation === s.pendingMove.to.readUrl) return afterMove(s, s.pendingMove.to, now, keepMs);
+  if (certifiedLocation === s.pendingMove.to.readUrl) {
+    const receipt = s.pendingMove.destinationReceipt;
+    return afterMove({ ...s, ...(receipt ? { ownerReceipt: receipt } : {}) }, s.pendingMove.to, now, keepMs);
+  }
   // The certificate was not issued: the move did not happen; the current storage is still valid.
   return { ...s, pendingMove: null };
 }

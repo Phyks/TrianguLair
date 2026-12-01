@@ -12,9 +12,14 @@ import type { MasterKeySource, RotationResult } from './certify';
 import { sameWriteTarget, type StorageConfig } from './config';
 import { readAdapter, writeAdapter } from './adapters';
 import { storageMoveHooks, type OpenInvitationSummary, type StorageAccess } from './interfaces';
-import { REDIRECT_KEEP_MS } from './migration';
+import { DestinationPreflightError, REDIRECT_KEEP_MS } from './migration';
 import { initializeOwnerNamespace, needsOwnerNamespace, ownerReservation, ownerScopedConfig, storageScopes, verifyOwnerReservation, type OwnerReservationReceipt } from './namespace';
 import { LOCAL_ONLY, afterMove, parseStorageState, recoverPendingMove, serializeStorageState, type StorageState } from './state';
+
+async function verifyReservationAtBothPaths(config: StorageConfig, receipt: OwnerReservationReceipt): Promise<void> {
+  await verifyOwnerReservation(config, receipt, writeAdapter(config));
+  await verifyOwnerReservation(config, receipt, readAdapter(config));
+}
 
 export interface SwitchResult {
   rotation: RotationResult;
@@ -102,6 +107,9 @@ export function StorageProvider({ children }: { children: ReactNode }) {
       switching.current = true;
       try {
         const before = stateRef.current;
+        if (before.current && before.current.readUrl === to.readUrl && !sameWriteTarget(before.current, to)) {
+          throw new DestinationPreflightError();
+        }
         if (to.kind !== 'https') {
           const owner = identityRef.current.state.kind === 'ready' ? identityRef.current.state.record.owner : '';
           const receipt = stateRef.current.ownerReceipt;
@@ -113,7 +121,7 @@ export function StorageProvider({ children }: { children: ReactNode }) {
           if (!receipt && !needsOwnerNamespace(before.current, to) && !preparedPending) {
             throw new Error('storage: destination owner namespace was not preflighted');
           }
-          if (receipt?.location === to.readUrl) await verifyOwnerReservation(to, receipt);
+          if (receipt?.location === to.readUrl) await verifyReservationAtBothPaths(to, receipt);
         }
         // Read-only links remain ordinary read-only links. First writable setup
         // persists its owner-bound intent before network activity; retries reuse
@@ -154,14 +162,21 @@ export function StorageProvider({ children }: { children: ReactNode }) {
           }
           const markerHash = packHash(ownerReservation(owner, intent.nonce));
           destinationReceipt = { owner, location: to.readUrl, ...storageScopes(to), markerHash };
-          await verifyOwnerReservation(to, destinationReceipt);
+          await verifyReservationAtBothPaths(to, destinationReceipt);
         }
-        if (before.current && before.current.readUrl !== to.readUrl) {
+        if (before.current && !sameWriteTarget(before.current, to)) {
           if (!preflight) throw new Error('storage: ownership-bound move verification is required');
           await preflight();
         }
         // 1. Remember the move first: a crash after the certificate is finished on the next start.
-        await save({ ...stateRef.current, pendingMove: { to, startedAt: Date.now() } });
+        await save({
+          ...stateRef.current,
+          pendingMove: {
+            to,
+            startedAt: Date.now(),
+            destinationReceipt: destinationReceipt?.location === to.readUrl ? destinationReceipt : null,
+          },
+        });
         let rotation: RotationResult;
         try {
           rotation = await identityRef.current.rotateSharingCert({ location: to.readUrl }, master);
@@ -250,7 +265,7 @@ export function StorageProvider({ children }: { children: ReactNode }) {
         const scoped = ownerScopedConfig(config, owner);
         const currentReceipt = stateRef.current.ownerReceipt;
         if (currentReceipt?.owner === owner && currentReceipt.location === scoped.readUrl) {
-          await verifyOwnerReservation(scoped, currentReceipt);
+          await verifyReservationAtBothPaths(scoped, currentReceipt);
           return scoped;
         }
         let intent = stateRef.current.pendingSetup;
@@ -266,7 +281,7 @@ export function StorageProvider({ children }: { children: ReactNode }) {
           const expected = ownerReservation(owner, intent.nonce);
           const receipt = { owner, location: scoped.readUrl, ...storageScopes(scoped), markerHash: packHash(expected) };
           try {
-            await verifyOwnerReservation(scoped, receipt);
+            await verifyReservationAtBothPaths(scoped, receipt);
           } catch {
             // A crash may have left only the durable intent. Initialization is
             // safe only if the namespace is still empty; its own listing check
@@ -281,7 +296,7 @@ export function StorageProvider({ children }: { children: ReactNode }) {
         const owner = identityRef.current.state.kind === 'ready' ? identityRef.current.state.record.owner : '';
         const receipt = stateRef.current.ownerReceipt;
         if (receipt?.owner === owner && receipt.location === config.readUrl) {
-          await verifyOwnerReservation(config, receipt);
+          await verifyReservationAtBothPaths(config, receipt);
           return;
         }
         const intent = stateRef.current.pendingSetup;
@@ -289,7 +304,7 @@ export function StorageProvider({ children }: { children: ReactNode }) {
           throw new Error('storage: destination owner namespace was not preflighted');
         }
         const expected = ownerReservation(owner, intent.nonce);
-        await verifyOwnerReservation(config, {
+        await verifyReservationAtBothPaths(config, {
           owner, location: config.readUrl, ...storageScopes(config), markerHash: packHash(expected),
         });
       },

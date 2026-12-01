@@ -129,6 +129,13 @@ export class DestinationPreflightError extends Error {
   }
 }
 
+export class DestinationCleanupPending extends Error {
+  constructor(readonly paths: string[]) {
+    super('unverified or stale destination objects must be reconciled before switching');
+    this.name = 'DestinationCleanupPending';
+  }
+}
+
 async function ownershipSnapshot(provider?: RunOptions['ownership']): Promise<OwnedInventory> {
   if (!provider) throw new OwnershipPreflightError();
   try {
@@ -171,6 +178,39 @@ async function preflightDestination(adapter: StorageAdapter, callback?: RunOptio
   }
 }
 
+function sensitivePath(path: string): boolean {
+  return path.startsWith('public/') || path.startsWith('media/') || path.startsWith('keys/') ||
+    path === 'vault.bin' || isIndexPath(path);
+}
+
+async function inspectDestination(
+  adapter: StorageAdapter,
+  expectedWithReservation: ReadonlyMap<string, string>,
+  opts: RunOptions,
+  copiedThisRun: ReadonlyMap<string, string> = new Map(),
+): Promise<{ conflicts: string[]; extras: number }> {
+  if (adapter.capabilities.readOnly) return { conflicts: [], extras: 0 };
+  await preflightDestination(adapter, opts.destinationPreflight);
+  const expected = new Map(expectedWithReservation);
+  expected.delete('owner.json');
+  const listing = await listFiles(adapter);
+  const conflicts: string[] = [];
+  for (const entry of listing) {
+    if (entry.path === 'owner.json') continue;
+    if (!expected.has(entry.path)) {
+      throw new DestinationCleanupPending([entry.path]);
+    }
+    const body = await adapter.get(entry.path);
+    const actual = body && (opts.hash ?? packHash)(body.data);
+    if (!actual || actual !== expected.get(entry.path)) {
+      if (entry.path === 'public/lists.geojson') throw new DestinationCleanupPending([entry.path]);
+      if (copiedThisRun.has(entry.path) && actual === copiedThisRun.get(entry.path)) continue;
+      conflicts.push(entry.path);
+    }
+  }
+  return { conflicts: [...new Set(conflicts)].sort(), extras: 0 };
+}
+
 /** `index.json`, `index.v2.json`…: written last. */
 export function isIndexPath(path: string): boolean {
   return /^index(\.v\d+)?\.json$/.test(path);
@@ -189,7 +229,6 @@ export async function planMigration(from: StorageAdapter | null, to: StorageAdap
   const empty = (kind: PlanKind, hasIndex = false): MigrationPlan => ({ kind, files: [], totalBytes: 0, conflicts: [], extraAtDestination: 0, hasIndex, sourceRevision: null, expectedHashes: new Map() });
   if (!from) return empty('connect');
   if (!from.capabilities.list) throw new OwnershipPreflightError();
-  await preflightDestination(to, opts.destinationPreflight);
   const initialInventory = await ownershipSnapshot(opts.ownership);
   const allowed = ownedHashes(initialInventory);
   const listed = await listFiles(from);
@@ -198,11 +237,8 @@ export async function planMigration(from: StorageAdapter | null, to: StorageAdap
   const hasIndex = files.some((f) => f.path === 'index.json');
   const totalBytes = files.reduce((n, f) => n + f.size, 0);
   if (to.capabilities.readOnly) return { kind: 'target-read-only', files, totalBytes, conflicts: [], extraAtDestination: 0, hasIndex, sourceRevision: initialInventory.revision, expectedHashes: allowed };
-  const there = new Map((await listFiles(to)).filter((e) => e.path !== 'owner.json').map((e) => [e.path, e]));
-  const conflicts = files.filter((f) => there.has(f.path) && there.get(f.path)!.size !== f.size).map((f) => f.path);
-  const mine = new Set(files.map((f) => f.path));
-  const extraAtDestination = [...there.keys()].filter((p) => !mine.has(p)).length;
-  return { kind: 'copy', files, totalBytes, conflicts, extraAtDestination, hasIndex, sourceRevision: initialInventory.revision, expectedHashes: allowed };
+  const inspected = await inspectDestination(to, allowed, opts);
+  return { kind: 'copy', files, totalBytes, conflicts: inspected.conflicts, extraAtDestination: inspected.extras, hasIndex, sourceRevision: initialInventory.revision, expectedHashes: allowed };
 }
 
 async function pool<T>(items: T[], n: number, fn: (x: T) => Promise<void>, signal?: AbortSignal): Promise<void> {
@@ -246,6 +282,8 @@ export async function copyAll(plan: MigrationPlan, from: StorageAdapter, to: Sto
       [...plan.expectedHashes].some(([path, digest]) => roundHashes.get(path) !== digest)) {
     throw new OwnershipPreflightError();
   }
+  const destinationState = await inspectDestination(to, roundHashes, opts);
+  if (destinationState.conflicts.length) throw new MigrationConflict(destinationState.conflicts);
   let seen = new Map(plan.files.map((f) => [f.path, f.etag]));
   let round = 0;
   let busyRounds = 0; // rounds that copied something
@@ -313,10 +351,24 @@ export async function copyAll(plan: MigrationPlan, from: StorageAdapter, to: Sto
     if (copied + skipped > copiedBefore) busyRounds++;
     // Anything published meanwhile (another of my devices)?
     const now = await listFiles(from);
-    const nextInventory = await ownershipSnapshot(opts.ownership);
+    let nextInventory: OwnedInventory;
+    try {
+      nextInventory = await ownershipSnapshot(opts.ownership);
+    } catch (error) {
+      const staleSensitiveCopies = (await listFiles(to))
+        .filter((entry) => hashes.has(entry.path) && sensitivePath(entry.path))
+        .map((entry) => entry.path);
+      if (staleSensitiveCopies.length) throw new DestinationCleanupPending(staleSensitiveCopies);
+      throw error;
+    }
     assertListingMatchesProof(now, nextInventory);
     const nextHashes = ownedHashes(nextInventory);
     const currentHashes = roundHashes;
+    const retired = [...currentHashes.keys()].filter((path) => path !== 'owner.json' && !nextHashes.has(path));
+    const staleDestination = retired.filter((path) => hashes.has(path));
+    if (staleDestination.length) throw new DestinationCleanupPending(staleDestination);
+    const nextDestination = await inspectDestination(to, nextHashes, opts, hashes);
+    if (nextDestination.conflicts.length) throw new MigrationConflict(nextDestination.conflicts);
     const changed = order(now.filter((e) => e.path !== 'owner.json' &&
       (seen.get(e.path) !== e.etag || currentHashes.get(e.path) !== nextHashes.get(e.path))));
     seen = new Map(now.map((e) => [e.path, e.etag]));
@@ -326,9 +378,10 @@ export async function copyAll(plan: MigrationPlan, from: StorageAdapter, to: Sto
     // change without the bytes changing; a really newer file (the index) replaces our own copy.
     files = changed;
   }
-  await preflightDestination(to, opts.destinationPreflight);
   const authorized = ownedHashes(roundInventory);
   authorized.delete('owner.json');
+  const finalDestination = await inspectDestination(to, roundHashes, opts, hashes);
+  if (finalDestination.conflicts.length) throw new MigrationConflict(finalDestination.conflicts);
   return { copied, skipped, hashes: authorized, rounds: round, sourceRevision: roundInventory.revision };
 }
 
@@ -345,6 +398,7 @@ export async function verifyCopy(expected: Map<string, string>, from: StorageAda
   if (entries.length !== authorized.size || entries.some(([path, digest]) => authorized.get(path) !== digest)) throw new OwnershipPreflightError();
   const listing = await listFiles(from);
   assertListingMatchesProof(listing, inventory);
+  const initialDestination = await inspectDestination(to, ownedHashes(inventory), opts);
   let done = 0;
   opts.onProgress?.({ phase: 'verify', done, total: entries.length, bytesDone: 0, bytesTotal: 0, round: 1 });
   await pool(
@@ -369,10 +423,11 @@ export async function verifyCopy(expected: Map<string, string>, from: StorageAda
   const finalInventory = await ownershipSnapshot(opts.ownership);
   assertListingMatchesProof(await listFiles(from), finalInventory);
   if (finalInventory.revision !== inventory.revision) throw new SourceChanged('source-revision');
-  await preflightDestination(to, opts.destinationPreflight);
+  const finalDestination = await inspectDestination(to, ownedHashes(finalInventory), opts);
+  mismatched.push(...initialDestination.conflicts, ...finalDestination.conflicts);
   missing.sort();
-  mismatched.sort();
-  return { ok: !missing.length && !mismatched.length, checked: entries.length, missing, mismatched, sourceRevision: finalInventory.revision };
+  const uniqueMismatched = [...new Set(mismatched)].sort();
+  return { ok: !missing.length && !uniqueMismatched.length, checked: entries.length, missing, mismatched: uniqueMismatched, sourceRevision: finalInventory.revision };
 }
 
 /**
