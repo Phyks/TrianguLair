@@ -616,5 +616,9 @@ describe('SyncController: shared lists (T-211, T-212)', () => {
     // Ben can also follow it by its public link.
     const r = await ben.ctl.followList(pub.fragment);
     expect(theirPlaces(ben, r.id)).toEqual([{ name: 'Open', comment: '' }]);
+    await anna.ctl.setListVisibility(list, 'link');
+    expect(anna.ctl.pendingPublicPublication()).toMatchObject({ action: 'withdraw', state: 'action-required' });
+    await anna.ctl.refresh();
+    expect(anna.ctl.pendingPublicPublication()).toMatchObject({ action: 'withdraw', state: 'action-required' });
   });
 });

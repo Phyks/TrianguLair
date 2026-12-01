@@ -399,7 +399,26 @@ export class OwnSync {
 
   /** True only when the current local audience matches a manually read-back, committed index reference. */
   publicPublicationConfirmed(): boolean {
-    const index = this.index;
+    let index = this.index;
+    if (!index && !this.current?.rolledBack && !this.current?.forked) {
+      // On a fresh engine the last index is durable locally but `current` is
+      // populated only by the first remote pull. Re-verify that cached signed
+      // index against the owner, certified origin and local rollback anchor so
+      // a reload does not temporarily hide an already-confirmed public link.
+      const cached = this.st.get<{ text: string }>('own:index');
+      if (cached?.text) {
+        try {
+          index = verifyIndex(cached.text, {
+            expectedOwner: this.owner,
+            location: this.sharing.cert.location!,
+            now: this.now(),
+            ...(this.anchor() && { lastSeen: this.anchor()! }),
+          });
+        } catch {
+          index = null;
+        }
+      }
+    }
     if (!index?.public) return false;
     const desired = buildPublicLists(this.store.repo, readOwnItems(this.store.repo), {
       owner: this.owner, tagNames: this.book.publicTagNames(), ...(this.o.author && { author: this.o.author }),
@@ -1304,13 +1323,13 @@ export class OwnSync {
       this.st.delete('own:public-pending');
       this.st.delete('own:public-pending:bytes');
     }
-    const current = this.st.get<{ id: string; location: string; hash: string | null; state: string; exposed?: boolean }>('own:public-pending');
+    const current = this.st.get<{ id: string; location: string; hash: string | null; action: string; state: string; exposed?: boolean }>('own:public-pending');
     const desiredHash = desired ? publicEntry(desired, PUBLIC_LISTS_NAME).hash : null;
     const receipt = this.st.get<{ owner: string; location: string; hash: string }>('own:public-verified-origin');
     const originConfirmed = desiredHash !== null && receipt?.owner === this.owner &&
       receipt.location === location && receipt.hash === desiredHash;
     if (desiredHash === previousHash && !current && originConfirmed) return;
-    if (desiredHash === previousHash && current && !current.exposed) {
+    if (desiredHash === previousHash && current?.action === 'publish' && !current.exposed) {
         this.st.delete('own:public-pending');
         this.st.delete('own:public-pending:bytes');
       return;

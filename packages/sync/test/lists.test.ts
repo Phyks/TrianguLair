@@ -15,6 +15,7 @@ import {
   newListKey,
   parseListLinkFragment,
   publicListsUrl,
+  SyncEngine,
   umapUrl,
   umapCanReach,
   type ListLink,
@@ -379,6 +380,10 @@ describe('public lists', () => {
     expect(withdrawal.action).toBe('withdraw');
     expect(withdrawal.bytes).toHaveLength(0);
     expect(withdrawal.url).toBe(action.url);
+    await a.engine.sync();
+    expect(a.engine.own!.pendingPublicPublication()).toMatchObject({
+      action: 'withdraw', state: 'action-required', url: action.url,
+    });
     const restartedState = new SqliteStateStore(a.driver);
     expect(restartedState.get('own:public-pending')).toMatchObject({
       action: 'withdraw', state: 'action-required', url: action.url, path: 'public/lists.geojson',
@@ -513,6 +518,32 @@ describe('public lists', () => {
     const geo = JSON.parse(new TextDecoder().decode(pending!.bytes));
     expect(geo.triangulair.lists.map((l: { name: string }) => l.name)).toEqual(['Still public']);
     expect(a.engine.own!.index!.public).toBeUndefined();
+  });
+
+  it('restores a confirmed public link from the persisted signed index on fresh engine startup', async () => {
+    const w = new World();
+    const a = addDevice(w, makeUser(w, 'reload-public'), { sqliteState: true, author: 'Anna' });
+    a.store.putSave({ place: point(90, 'Public entry') });
+    const list = a.store.createList({ name: 'Confirmed', kind: 'manual', visibility: 'public' });
+    a.store.addToList(list, 'osm:node/90');
+    await a.engine.sync();
+    await completeManualPublicAction(a);
+    expect(a.engine.own!.publicPublicationConfirmed()).toBe(true);
+
+    const restarted = new SyncEngine({
+      store: a.store,
+      state: new SqliteStateStore(a.driver),
+      sharing: a.user.sharing,
+      device: a.signer,
+      storage: a.user.storage,
+      readAdapter: w.readAdapter,
+      fullCheckMs: 0,
+      author: 'Anna',
+    });
+    expect(restarted.own!.index).toBeNull();
+    expect(restarted.own!.publicPublicationConfirmed()).toBe(true);
+    await restarted.sync({ publish: false, readFriends: false });
+    expect(restarted.own!.publicPublicationConfirmed()).toBe(true);
   });
 
   it('the file is valid GeoJSON with attribution and uMap styles; a public list is followed by link', async () => {
