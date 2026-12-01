@@ -31,6 +31,8 @@ import { enforceImportLimit } from './budgets.ts';
 import type { ImportLimits } from './budgets.ts';
 
 export interface ApplyOptions {
+  /** Default audience only for imported items without explicit visibility metadata. */
+  sharingDefault?: 'friends' | 'private';
   /** Saves per change (default 200). */
   batchSize?: number;
   /** Injectable only for boundary tests; production uses approved defaults. */
@@ -431,7 +433,7 @@ export async function applyImport(store: DataStore, plan: ImportPlan, opts: Appl
             ...(place.rating !== undefined && { rating: place.rating }),
             ...(place.comment && place.commentLang && { commentLang: place.commentLang }),
             ...(place.comment && place.commentTr && Object.keys(place.commentTr).length > 0 && { commentTr: place.commentTr }),
-            ...(place.sharing && { sharing: place.sharing }),
+            sharing: place.sharing ?? opts.sharingDefault ?? 'friends',
             ...(place.commentVisibility && { commentVisibility: place.commentVisibility }),
             ...(place.createdAt && { createdAt: place.createdAt }),
           });

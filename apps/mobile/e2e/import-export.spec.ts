@@ -38,6 +38,7 @@ test('import a small GeoJSON file: preview, then import', async ({ page }) => {
   const preview = page.getByTestId('import-preview');
   await expect(preview).toBeVisible();
   await expect(preview).toContainText('2 places in small.geojson');
+  await expect(page.getByTestId('preview-audience')).toContainText('2 visible to friends');
   // One matched to the OSM fixture place, one kept as a manual point.
   await expect(page.getByTestId('preview-groups')).toContainText('Found 1');
   await expect(page.getByTestId('preview-groups')).toContainText('Manual points 1');
@@ -55,6 +56,26 @@ test('import a small GeoJSON file: preview, then import', async ({ page }) => {
   await backToList(page);
   await page.getByTestId('list-search').fill('pottery');
   await expect(page.getByTestId('row-Atelier Céramique Test')).toBeVisible();
+});
+
+test('private default is shown in import preview and retained in exported save metadata', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('triangulair:sharing-default', 'private'));
+  await openMap(page);
+  await openImport(page);
+  await pickFile(page, SMALL);
+  const audience = page.getByTestId('preview-audience');
+  await expect(audience).toContainText('0 visible to friends');
+  await expect(audience).toContainText('2 private');
+  await page.getByTestId('import-confirm').click();
+  await expect(page.getByTestId('import-done')).toBeVisible();
+  await page.getByText('Import another file').click();
+  const download = page.waitForEvent('download');
+  await page.getByTestId('export-all').click();
+  const file = await (await download).path();
+  const data = JSON.parse(await readFile(file, 'utf8')) as {
+    features: { properties: { name: string; sharing?: string } }[];
+  };
+  expect(data.features.filter((f) => ['Atelier Céramique Test', 'Librairie du Haut Marais'].includes(f.properties.name)).map((f) => f.properties.sharing)).toEqual(['private', 'private']);
 });
 
 test('export everything and re-import it on a fresh device', async ({ page, browser }) => {

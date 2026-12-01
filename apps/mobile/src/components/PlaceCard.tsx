@@ -30,6 +30,7 @@ import { Banner, Button, Pill, SectionTitle } from './ui';
 import { RatingBadge } from './RatingStars';
 import { tagPath } from '../tags/tree';
 import { detectLanguage } from '../translation/detect';
+import { sharingDefault } from '../privacy/sharingPreference';
 
 /** Refresh the OSM data of a place at most this often when its card opens. */
 const REFRESH_AFTER_MS = 7 * 24 * 3600_000;
@@ -80,6 +81,7 @@ export function PlaceCard({ placeId, onClose, onDeleted }: Props) {
   useEffect(() => setComment(save?.comment ?? ''), [save?.id, save?.comment]);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [mode, setMode] = useState<CardMode>('read');
+  const [confirmAddAudience, setConfirmAddAudience] = useState<'friends' | 'private' | null>(null);
   useEffect(() => {
     setMode('read');
     setConfirmDelete(false);
@@ -171,8 +173,12 @@ export function PlaceCard({ placeId, onClose, onDeleted }: Props) {
   };
 
   const addToMine = () => {
+    if (confirmAddAudience === null) {
+      setConfirmAddAudience(sharingDefault());
+      return;
+    }
     const facts = lookup(placeId);
-    mutate((s) => s.putSave({ place, tagIds: facts?.tagIds ?? [], mainTagId: facts?.tagIds[0] ?? null }));
+    mutate((s) => s.putSave({ place, tagIds: facts?.tagIds ?? [], mainTagId: facts?.tagIds[0] ?? null, sharing: confirmAddAudience }));
     // Just saved: straight to editing (tags, status), as after adding a place.
     setMode('manage');
   };
@@ -442,7 +448,19 @@ export function PlaceCard({ placeId, onClose, onDeleted }: Props) {
           )}
           {!save && (
             <View style={{ marginTop: 16 }}>
-              <Button label={t('card.addToMine')} onPress={addToMine} testID="add-to-mine" />
+              {confirmAddAudience ? (
+                <View style={{ gap: 8 }} testID="add-to-mine-audience" accessibilityRole="alert">
+                  <Text style={{ color: c.text }} maxFontSizeMultiplier={2}>
+                    {t(confirmAddAudience === 'private' ? 'sharing.scopePrivate' : 'sharing.scopeFriends')}
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    <Button label={t('card.addToMine')} onPress={addToMine} testID="add-to-mine-confirm" />
+                    <Button kind="secondary" label={t('common.cancel')} onPress={() => setConfirmAddAudience(null)} testID="add-to-mine-cancel" />
+                  </View>
+                </View>
+              ) : (
+                <Button label={t('card.addToMine')} onPress={addToMine} testID="add-to-mine" />
+              )}
             </View>
           )}
         </>
