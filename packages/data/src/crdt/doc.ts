@@ -996,9 +996,9 @@ export class DocTx {
   }
 
   /**
-   * Merges my save on a manual place into another place (after the user
-   * confirmed a duplicate suggestion, or an OSM match). Tags and photos are
-   * united, the comment kept (both, if they differ), lists re-pointed.
+   * Moves my save onto a previously unused place, or merges into an occupied
+   * destination only when explicitly requested. Tags and photos are united,
+   * lists re-pointed, and comment visibility stays at the most restrictive scope.
    */
   relinkSave(fromPlaceId: string, to: PlaceSnapshotInput | PlaceSnapshot, options: { allowMerge?: boolean } = {}): string {
     const from = this.save(fromPlaceId);

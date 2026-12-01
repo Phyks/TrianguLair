@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Image, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { parseOsmPlaceId, type SavePatch } from '@triangulair/data';
 import type { Photo } from '@triangulair/osm';
 
@@ -86,6 +86,7 @@ export function PlaceCard({ placeId, onClose, onDeleted }: Props) {
   }, [placeId]);
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [offline, setOffline] = useState(false);
+  const [linkError, setLinkError] = useState<'link' | 'undo' | null>(null);
 
   // Enrich from OSM: refresh the cached tags (monthly in the spec; here when stale), then photos.
   const osmRef = place ? parseOsmPlaceId(place.id) : null;
@@ -187,6 +188,7 @@ export function PlaceCard({ placeId, onClose, onDeleted }: Props) {
   // position and OSM data become the OpenStreetMap ones.
   const linkToOsm = (target: Candidate) => {
     if (!target.ref) return;
+    setLinkError(null);
     const ref = target.ref;
     const from = place;
     try {
@@ -213,18 +215,17 @@ export function PlaceCard({ placeId, onClose, onDeleted }: Props) {
       setLinked({ from, to, name: target.name, after });
       showPlace(to);
     } catch {
-      Alert.alert(t('card.linkUnavailableTitle'), t('card.linkUnavailableMessage'));
+      setLinkError('link');
     }
   };
   const undoLink = () => {
     if (!linked) return;
     const { from, to } = linked;
     try {
-      if (!store.isAt(linked.after)) throw new Error('document changed');
-      mutate((s) => s.relinkSave(to, from));
+      mutate((s) => s.relinkSaveIfAt(linked.after, to, from));
     } catch {
       setLinked(null);
-      Alert.alert(t('card.undoUnavailableTitle'), t('card.undoUnavailableMessage'));
+      setLinkError('undo');
       return;
     }
     setLinked(null);
@@ -237,6 +238,11 @@ export function PlaceCard({ placeId, onClose, onDeleted }: Props) {
 
   return (
     <View testID="place-card">
+      {linkError && (
+        <View accessibilityRole="alert" style={[styles.linkError, { backgroundColor: c.warningBg, borderColor: c.warning }]}>
+          <Text style={{ color: c.text }}>{t(linkError === 'link' ? 'card.linkUnavailableMessage' : 'card.undoUnavailableMessage')}</Text>
+        </View>
+      )}
       <View style={styles.headerRow}>
         <View style={{ flex: 1 }}>
           <Text style={[styles.name, { color: c.text }]} accessibilityRole="header" maxFontSizeMultiplier={2}>
@@ -496,6 +502,7 @@ function OsmPhotos({ photos }: { photos: readonly Photo[] }) {
 }
 
 const styles = StyleSheet.create({
+  linkError: { borderWidth: 1, borderRadius: 10, padding: 10, marginBottom: 8 },
   headerRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12, marginTop: 4 },
   name: { fontSize: 22, fontWeight: '700' },
   meta: { fontSize: 14, marginTop: 2 },
