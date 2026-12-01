@@ -2760,7 +2760,7 @@
       "project": "apps/mobile",
       "path": "node_modules/cross-spawn",
       "name": "cross-spawn",
-      "version": "7.0.6",
+      "version": "7.1.2",
       "source": "npm-lock",
       "dev": false,
       "optional": false
