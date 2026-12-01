@@ -79,6 +79,17 @@ describe('first writable storage namespace', () => {
     await expect(initializeOwnerNamespace(dav, ownerReservation(owner, nonceB), { write: remote, read: remote })).rejects.toThrow(/conflicts/);
   });
 
+  it('verifies a reserved destination after an interrupted partial copy without reinitializing it', async () => {
+    const remote = new MemoryAdapter();
+    const marker = ownerReservation(owner, nonceA);
+    const markerHash = await initializeOwnerNamespace(dav, marker, { write: remote, read: remote });
+    await remote.put('packs/already-copied.bin', new TextEncoder().encode('copied before interruption'));
+    const receipt = { owner, location: dav.readUrl, ...storageScopes(dav), markerHash };
+    await verifyOwnerReservation(dav, receipt, remote);
+    await expect(initializeOwnerNamespace(dav, marker, { write: remote, read: remote })).rejects.toThrow(/unrelated/);
+    expect(await remote.head('packs/already-copied.bin')).not.toBeNull();
+  });
+
   it('initializes through the production WebDAV adapter, including missing child collection creation', async () => {
     const stored = new Map<string, Uint8Array>();
     let collection = false;

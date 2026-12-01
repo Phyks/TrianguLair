@@ -145,10 +145,6 @@ export function StorageProvider({ children }: { children: ReactNode }) {
           const ownerReceipt = { owner, location: to.readUrl, ...scopes, markerHash };
           await save({ ...stateRef.current, ownerReceipt });
         }
-        if (before.current && before.current.readUrl !== to.readUrl) {
-          if (!preflight) throw new Error('storage: ownership-bound move verification is required');
-          await preflight();
-        }
         let destinationReceipt = stateRef.current.ownerReceipt;
         if (to.kind !== 'https' && destinationReceipt?.location !== to.readUrl) {
           const intent = stateRef.current.pendingSetup;
@@ -156,8 +152,13 @@ export function StorageProvider({ children }: { children: ReactNode }) {
           if (!intent || intent.owner !== owner || !sameWriteTarget(intent.to, to)) {
             throw new Error('storage: destination owner namespace was not preflighted');
           }
-          const markerHash = await initializeOwnerNamespace(to, ownerReservation(owner, intent.nonce));
+          const markerHash = packHash(ownerReservation(owner, intent.nonce));
           destinationReceipt = { owner, location: to.readUrl, ...storageScopes(to), markerHash };
+          await verifyOwnerReservation(to, destinationReceipt);
+        }
+        if (before.current && before.current.readUrl !== to.readUrl) {
+          if (!preflight) throw new Error('storage: ownership-bound move verification is required');
+          await preflight();
         }
         // 1. Remember the move first: a crash after the certificate is finished on the next start.
         await save({ ...stateRef.current, pendingMove: { to, startedAt: Date.now() } });
@@ -253,11 +254,26 @@ export function StorageProvider({ children }: { children: ReactNode }) {
           return scoped;
         }
         let intent = stateRef.current.pendingSetup;
+        let freshIntent = false;
         if (!intent || intent.owner !== owner || !sameWriteTarget(intent.to, scoped)) {
           intent = { to: scoped, owner, nonce: randomUUID() };
           await save({ ...stateRef.current, pendingSetup: intent });
+          freshIntent = true;
         }
-        await initializeOwnerNamespace(scoped, ownerReservation(owner, intent.nonce));
+        if (freshIntent) {
+          await initializeOwnerNamespace(scoped, ownerReservation(owner, intent.nonce));
+        } else {
+          const expected = ownerReservation(owner, intent.nonce);
+          const receipt = { owner, location: scoped.readUrl, ...storageScopes(scoped), markerHash: packHash(expected) };
+          try {
+            await verifyOwnerReservation(scoped, receipt);
+          } catch {
+            // A crash may have left only the durable intent. Initialization is
+            // safe only if the namespace is still empty; its own listing check
+            // refuses to adopt a partially copied or unrelated destination.
+            await initializeOwnerNamespace(scoped, expected);
+          }
+        }
         return scoped;
       },
       async verifyMoveDestination(config) {

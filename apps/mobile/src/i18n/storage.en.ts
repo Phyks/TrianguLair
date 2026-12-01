@@ -277,6 +277,7 @@ export const storageEn: Messages = {
   'storage.move.error.phrase': 'These words are not your recovery phrase.',
   'storage.move.error.certify': 'The new address could not be certified. Nothing was switched.',
   'storage.move.error.ownership': 'Storage ownership history is incomplete or ambiguous. Nothing was copied or switched; keep the current storage and resolve ownership before retrying.',
+  'storage.move.error.destination': 'The new writable namespace reservation could not be verified. Nothing was switched; keep the current storage and retry after checking the destination.',
   'storage.move.resume': 'Resume',
   'storage.move.retry': 'Try again',
   'storage.move.keepCurrent': 'Keep the current storage',

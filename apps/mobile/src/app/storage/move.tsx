@@ -19,6 +19,7 @@ import { MasterKeyPrompt, Muted, ProgressBar, Section, StorageScreen, formatByte
 import {
   MigrationCancelled,
   MigrationConflict,
+  DestinationPreflightError,
   OwnershipPreflightError,
   REDIRECT_KEEP_MS,
   SourceChanged,
@@ -39,7 +40,7 @@ type Phase =
   | { kind: 'verified'; plan: MigrationPlan; result: VerifyResult; copied: number; skipped: number }
   | { kind: 'switching'; plan: MigrationPlan }
   | { kind: 'done'; plan: MigrationPlan; result: SwitchResult }
-  | { kind: 'error'; plan: MigrationPlan | null; error: 'conflict' | 'cancelled' | 'changed' | 'verify' | 'network' | 'phrase' | 'certify' | 'ownership'; paths?: string[] };
+  | { kind: 'error'; plan: MigrationPlan | null; error: 'conflict' | 'cancelled' | 'changed' | 'verify' | 'network' | 'phrase' | 'certify' | 'ownership' | 'destination'; paths?: string[] };
 
 function MoveScreen() {
   const c = useUiColors();
@@ -67,13 +68,14 @@ function MoveScreen() {
         to: destination.kind === 'https' ? readAdapter(destination) : writeAdapter(destination),
       };
       adapters.current = a;
-      const p = await planMigration(a.from, a.to, { ownership: from ? () => storage.ownershipInventory().then((inventory) => {
+      const destinationPreflight = () => storage.verifyMoveDestination(destination);
+      const p = await planMigration(a.from, a.to, { destinationPreflight, ownership: from ? () => storage.ownershipInventory().then((inventory) => {
         if (!inventory) throw new OwnershipPreflightError();
         return inventory;
       }) : undefined });
       setPhase({ kind: 'plan', plan: p });
     } catch (error) {
-      setPhase({ kind: 'error', plan: null, error: error instanceof OwnershipPreflightError ? 'ownership' : 'network' });
+      setPhase({ kind: 'error', plan: null, error: error instanceof OwnershipPreflightError ? 'ownership' : error instanceof DestinationPreflightError ? 'destination' : 'network' });
     }
   };
 
@@ -99,10 +101,11 @@ function MoveScreen() {
           if (!inventory) throw new OwnershipPreflightError();
           return inventory;
         };
-        const fresh = await planMigration(a.from, a.to, { ownership });
-        const res = await copyAll(fresh, a.from, a.to, { ownership, signal: ctl.signal, onProgress });
+        const destinationPreflight = () => storage.verifyMoveDestination(effectiveTo.current!);
+        const fresh = await planMigration(a.from, a.to, { ownership, destinationPreflight });
+        const res = await copyAll(fresh, a.from, a.to, { ownership, destinationPreflight, signal: ctl.signal, onProgress });
         await storage.verifyMoveDestination(effectiveTo.current!);
-        const result = await verifyCopy(res.hashes, a.from, a.to, { ownership, signal: ctl.signal, onProgress });
+        const result = await verifyCopy(res.hashes, a.from, a.to, { ownership, destinationPreflight, signal: ctl.signal, onProgress });
         setPhase(result.ok ? { kind: 'verified', plan: fresh, result, copied: res.copied, skipped: res.skipped } : { kind: 'error', plan: fresh, error: 'verify', paths: [...result.missing, ...result.mismatched] });
       } else if (p.kind === 'target-read-only' && a.from) {
         const ownership = async () => {
@@ -113,13 +116,14 @@ function MoveScreen() {
         const result = await verifyPublished(p, a.from, a.to, { ownership, signal: ctl.signal, onProgress });
         setPhase(result.ok ? { kind: 'verified', plan: p, result, copied: 0, skipped: 0 } : { kind: 'error', plan: p, error: 'verify', paths: [...result.missing, ...result.mismatched] });
       } else {
-        setPhase({ kind: 'verified', plan: p, result: { ok: true, checked: 0, missing: [], mismatched: [] }, copied: 0, skipped: 0 });
+        setPhase({ kind: 'verified', plan: p, result: { ok: true, checked: 0, missing: [], mismatched: [], sourceRevision: '' }, copied: 0, skipped: 0 });
       }
     } catch (e) {
       if (e instanceof MigrationCancelled) setPhase({ kind: 'error', plan: p, error: 'cancelled' });
       else if (e instanceof MigrationConflict) setPhase({ kind: 'error', plan: p, error: 'conflict', paths: e.paths });
       else if (e instanceof SourceChanged) setPhase({ kind: 'error', plan: p, error: 'changed' });
       else if (e instanceof OwnershipPreflightError) setPhase({ kind: 'error', plan: p, error: 'ownership' });
+      else if (e instanceof DestinationPreflightError) setPhase({ kind: 'error', plan: p, error: 'destination' });
       else {
         console.warn('Storage move failed', e);
         setPhase({ kind: 'error', plan: p, error: 'network' });
@@ -145,24 +149,19 @@ function MoveScreen() {
         const fresh = await planMigration(adapters.current?.from ?? null, adapters.current!.to, { ownership });
         if (fresh.files.length !== p.files.length || fresh.files.some((f, i) => f.path !== p.files[i]?.path)) throw new OwnershipPreflightError();
         if (p.kind === 'copy') {
-          const inventory = await ownership();
-          const expected = new Map(p.files.map((file) => {
-            const evidence = inventory.entries.filter((entry) => entry.disposition === 'owned').find((entry) => entry.path === file.path);
-            if (!evidence) throw new OwnershipPreflightError();
-            return [file.path, evidence.expectedHash] as const;
-          }));
-          const verified = await verifyCopy(expected, adapters.current!.from!, adapters.current!.to, { ownership });
-          if (!verified.ok) throw new OwnershipPreflightError();
+          const expected = new Map([...fresh.expectedHashes].filter(([path]) => path !== 'owner.json'));
+          const verified = await verifyCopy(expected, adapters.current!.from!, adapters.current!.to, { ownership, destinationPreflight: () => storage.verifyMoveDestination(effectiveTo.current!) });
+          if (!verified.ok || verified.sourceRevision !== fresh.sourceRevision) throw new OwnershipPreflightError();
         } else if (p.kind === 'target-read-only') {
-          const verified = await verifyPublished(p, adapters.current!.from!, adapters.current!.to, { ownership });
-          if (!verified.ok) throw new OwnershipPreflightError();
+          const verified = await verifyPublished(fresh, adapters.current!.from!, adapters.current!.to, { ownership });
+          if (!verified.ok || verified.sourceRevision !== fresh.sourceRevision) throw new OwnershipPreflightError();
         }
       };
       const result = await storage.switchTo(effectiveTo.current ?? to, master, certificationPreflight);
       storage.setDraft(null);
       setPhase({ kind: 'done', plan: p, result });
     } catch (e) {
-      setPhase({ kind: 'error', plan: p, error: e instanceof Error && e.message === 'phrase-mismatch' ? 'phrase' : e instanceof OwnershipPreflightError ? 'ownership' : 'certify' });
+      setPhase({ kind: 'error', plan: p, error: e instanceof Error && e.message === 'phrase-mismatch' ? 'phrase' : e instanceof OwnershipPreflightError ? 'ownership' : e instanceof DestinationPreflightError ? 'destination' : 'certify' });
     }
   };
 

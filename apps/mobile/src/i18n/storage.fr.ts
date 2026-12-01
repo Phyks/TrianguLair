@@ -277,6 +277,7 @@ export const storageFr: Messages = {
   'storage.move.error.phrase': 'Ces mots ne sont pas votre phrase de récupération.',
   'storage.move.error.certify': 'La nouvelle adresse n’a pas pu être certifiée. Rien n’a été changé.',
   'storage.move.error.ownership': 'L’historique de propriété du stockage est incomplet ou ambigu. Rien n’a été copié ni changé ; conservez le stockage actuel et résolvez la propriété avant de réessayer.',
+  'storage.move.error.destination': 'La réservation du nouvel espace inscriptible n’a pas pu être vérifiée. Rien n’a été changé ; conservez le stockage actuel et réessayez après avoir vérifié la destination.',
   'storage.move.resume': 'Reprendre',
   'storage.move.retry': 'Réessayer',
   'storage.move.keepCurrent': 'Garder le stockage actuel',

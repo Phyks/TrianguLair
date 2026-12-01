@@ -381,7 +381,7 @@ export class OwnSync {
   async ownershipInventory(reservation?: OwnershipReservationReceipt): Promise<OwnedInventory> {
     const blocked = (reason: string): OwnedInventory => ({
       status: 'incomplete', currentStatus: 'incomplete', historyComplete: false,
-      owner: this.owner, adapterScope: '', entries: [], deletionCapability: 'unsupported', reason,
+      owner: this.owner, adapterScope: '', entries: [], deletionCapability: 'unsupported', revision: 'unavailable', reason,
     });
     const location = this.sharing.cert.location;
     const anchor = this.anchor();

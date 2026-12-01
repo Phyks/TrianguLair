@@ -9,8 +9,11 @@ All notable changes to TrianguLair are listed here. The format follows
 
 ### Fixed
 
-- Storage moves now require a complete T-401 ownership/history preflight before planning owned-file transfer,
-  resuming, or certifying a verified destination; files without ownership evidence are not included in the move.
+- Storage moves use one revision-bound T-401 inventory per round, require every listed source file to match
+  current signed/authenticated evidence, and re-verify the same revision before certification. A verified fresh
+  owner reservation permits only a complete current-copy scope; it does not claim publication-history or cleanup
+  completeness. Ambiguous/legacy sources remain blocked. Destination reservation is checked at migration API
+  boundaries, including resume after partial copy.
 
 ### Documentation
 
