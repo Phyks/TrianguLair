@@ -75,6 +75,7 @@ import { MAX_CONTACT_NAME, VALUE_CONTACT_NAMES, VALUE_PROFILE, VALUE_STORAGE } f
 import { parseConfig, sameWriteTarget, type StorageConfig } from '../storage/config';
 import type { OpenInvitationSummary, StorageAccess, StorageMoveHooks } from '../storage/interfaces';
 import type { SyncKeys } from './keys';
+import { publicFetch as platformPublicFetch } from './publicFetch';
 import { confirmInFilter } from '../lists/sharing';
 import { invitationsLogLine, logLine } from './problems';
 import { WhatsNewLog } from './whatsNew';
@@ -139,6 +140,8 @@ export interface ControllerDeps {
    * changed on another device after a declaration of loss). The app stores them and rebuilds.
    */
   onStorageValue?(config: unknown): Promise<void>;
+  /** Anonymous public-origin fetch, injectable for deterministic publication verification. */
+  publicFetch?: typeof fetch;
   timers?: Timers;
   now?: () => number;
   intervalMs?: number;
@@ -286,6 +289,7 @@ export class SyncController implements StorageMoveHooks {
       device: k.device,
       ...(write && { storage: write }),
       readAdapter: (loc) => this.readAdapter(loc),
+      publicFetch: this.d.publicFetch ?? platformPublicFetch,
       online: () => this.online,
       friendKeys: (owner) => this.keysFor(owner),
       media: this.media,
@@ -941,7 +945,46 @@ export class SyncController implements StorageMoveHooks {
     return this.exclusive(async () => {
       const engine = await this.engineReady();
       if (!engine.own) throw new Error('sync: no writable own storage to inventory');
-      return engine.own.ownershipInventory(receipt);
+      const inventory = await engine.own.ownershipInventory(receipt);
+      // The recovery-kit object is encrypted to the account's phrase-derived
+      // identity, so OwnSync cannot open it. The app's recoveryCopy provider
+      // returns only bytes sealed for the current certified sharing key. Bind
+      // the listed object to those exact bytes; otherwise it stays protected.
+      try {
+        const recovery = await this.d.recoveryCopy?.(engine.own.sharing);
+        if (!recovery) return inventory;
+        const path = keyPath(engine.own.owner);
+        const stored = await engine.own.storage.get(path, { maxBytes: 4096 });
+        const expectedHash = packHash(fromB64Url(recovery, 'recovery copy'));
+        if (!stored || packHash(stored.data) !== expectedHash ||
+            !inventory.entries.some((entry) => entry.path === path && entry.disposition === 'protected')) {
+          return inventory;
+        }
+        const entries: OwnedInventory['entries'] = inventory.entries.map((entry) =>
+          entry.path === path
+            ? {
+                path,
+                disposition: 'owned',
+                evidence: 'authenticated-record',
+                observedHash: expectedHash,
+                expectedHash,
+                generation: null,
+                safeDelete: false,
+              }
+            : entry,
+        );
+        const currentStatus = entries.every((entry) => entry.disposition === 'owned')
+          ? 'complete'
+          : inventory.currentStatus;
+        return {
+          ...inventory,
+          entries,
+          currentStatus,
+          revision: JSON.stringify({ inventory: inventory.revision, recovery: [path, expectedHash] }),
+        };
+      } catch {
+        return inventory;
+      }
     });
   }
 
@@ -1081,6 +1124,8 @@ export class SyncController implements StorageMoveHooks {
 
   /** The fragment of a public list's link (followed in the app), and its file for uMap. */
   publicList(listId: string): { fragment: string; file: string } | null {
+    const list = this.d.store.repo.getList(listId);
+    if (!list || list.visibility !== 'public' || !this.engine?.own?.publicPublicationConfirmed()) return null;
     const owner = this.owner();
     const location = this.readAddress();
     if (!owner || !location) return null;
@@ -1340,6 +1385,59 @@ export class SyncController implements StorageMoveHooks {
     } catch {
       return null;
     }
+  }
+
+  /** Pending raw GeoJSON action; payload is plaintext and must only be shown/exported explicitly. */
+  pendingPublicPublication() {
+    return this.wiped ? null : this.engine?.own?.pendingPublicPublication() ?? null;
+  }
+
+  pendingPublicOrigins() {
+    return this.wiped ? [] : this.engine?.own?.pendingPublicOrigins() ?? [];
+  }
+
+  async exportPendingPublicFile(id: string): Promise<Uint8Array> {
+    const engine = await this.engineReady();
+    if (!engine.own) throw new Error('No current owner storage.');
+    return engine.own.exportPendingPublicFile(id);
+  }
+
+  publicWriterRisk() {
+    return this.wiped ? null : this.engine?.own?.publicWriterRisk() ?? null;
+  }
+
+  /** Anonymous origin read-back, then publish the verified hash into the signed index. */
+  verifyPublicAction(): Promise<'verified' | 'origin-confirmed'> {
+    return this.exclusive(async () => {
+      const engine = await this.engineReady();
+      if (!engine.own) throw new Error('There is no current public-list action to verify.');
+      // Reconcile after restart or concurrent device publication before using
+      // a locally stored payload as authority.
+      const preflight = await engine.sync({ publish: true, readFriends: false });
+      this.afterPass(engine, preflight, new Set());
+      const action = engine.own.pendingPublicPublication();
+      if (!action || !engine.own) throw new Error('There is no current public-list action to verify.');
+      const result = await engine.own.verifyPendingPublicAction(action.id);
+      if (result === 'verified') {
+        const expectedHash = action.hash;
+        const report = await engine.sync({ publish: true, readFriends: false });
+        this.afterPass(engine, report, new Set());
+        const problem = report.problems.find((p) => p.about === 'own');
+        if (problem) throw new Error(`Public bytes verified, but signed-index publication is pending (${problem.problem.kind}). Retry sync.`);
+        if (!expectedHash || engine.own.index?.public?.hash !== expectedHash || !engine.own.publicPublicationConfirmed()) {
+          throw new Error('Public origin was read back, but the signed index does not yet commit the current desired hash. Retry verification.');
+        }
+      }
+      return result;
+    });
+  }
+
+  verifyOldPublicOrigin(id: string): Promise<'origin-confirmed' | 'uncertain'> {
+    return this.exclusive(async () => {
+      const engine = await this.engineReady();
+      if (!engine.own) throw new Error('No current owner storage.');
+      return engine.own.verifyOldPublicOrigin(id);
+    });
   }
 
   /**

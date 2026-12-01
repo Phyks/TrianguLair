@@ -23,6 +23,7 @@ import {
   nextcloudDavUrl,
   normalizePrefix,
   suggestedReadUrl,
+  sameWriteTarget,
   type DraftField,
   type DraftProblem,
   type StorageChoice,
@@ -107,8 +108,8 @@ function SetupScreen() {
     if (!report?.report.ok) return;
     const config = report.config;
     setError(null);
-    if (current && config.readUrl === current.readUrl) {
-      // Same read address: new credentials (or the same folder through another URL), nothing to certify.
+    if (current && sameWriteTarget(current, config)) {
+      // Same read and write target: new credentials only; never conflate two write namespaces that share a URL.
       await storage.updateCurrent(config);
       return finish();
     }
